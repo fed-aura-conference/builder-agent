@@ -13,6 +13,19 @@ spec:
       app: {{ .Values.agent.name }}
   template:
     metadata:
+      annotations:
+        # Roll the pod whenever the rendered secrets change. The agent copies
+        # .env and config.yaml into HERMES_HOME in its initContainer, so a
+        # Secret-only change (a new token, a new home channel) is invisible to
+        # the running process and Helm has no pod-template diff to act on --
+        # the change silently does nothing until someone restarts by hand.
+        checksum/env: {{ include (print $.Template.BasePath "/secret-env.yaml") . | sha256sum }}
+        checksum/config: {{ include (print $.Template.BasePath "/secret-config.yaml") . | sha256sum }}
+        # studio-deployment.yaml carries the Studio AUTH_TOKEN Secret, injected
+        # into the sidecar via secretKeyRef -- also only read at pod start.
+        {{- if and .Values.studio .Values.studio.enabled }}
+        checksum/studio: {{ include (print $.Template.BasePath "/studio-deployment.yaml") . | sha256sum }}
+        {{- end }}
       labels:
         app: {{ .Values.agent.name }}
     spec:
@@ -26,28 +39,34 @@ spec:
             - -c
             - |
               set -e
-              rm -rf /data/plugins
-              mkdir -p /data/{skills,sessions,logs,memories,cache/models,mem0,plugins}
-              # Shared token directory — auth-ui writes here, Hermes reads it.
-              # Must be world-writable because auth-ui runs as a different UID on the same RWO PVC.
-              mkdir -p /data/user-tokens && chmod 777 /data/user-tokens
-              # Clone all plugins (always pull latest)
-              git clone --depth 1 https://github.com/rh-aiservices-bu/cai-krew.git /tmp/cai-krew
-              cp -r /tmp/cai-krew/hermes-plugins/* /data/plugins/
-              {{- if .Values.mlflow.trackingUri }}
-              HERMES_HOME=/data hermes plugins install briancaffey/hermes-otel || echo "WARN: hermes-otel install failed, tracing disabled"
-              HERMES_HOME=/data hermes plugins enable hermes_otel || echo "WARN: hermes-otel enable failed"
-              mkdir -p /data/plugins/hermes_otel
-              cp /hermes-otel/config.yaml /data/plugins/hermes_otel/config.yaml
-              SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
-              sed -i "s|__SA_TOKEN__|${SA_TOKEN}|g" /data/plugins/hermes_otel/config.yaml
-              {{- end }}
+              # HERMES_HOME is /data/hermes, NOT /data: the PVC mount root is
+              # created by the CSI driver as uid 0 and a non-root container
+              # cannot chown it, so the gateway rejects it as an
+              # "unsafe_control_path" and every `hermes` CLI call fails. A
+              # subdirectory created HERE is owned by the runtime UID, which is
+              # what the gateway's ownership check wants.
+              mkdir -p /data/hermes
+              # ...and 0700, not the 2775 it inherits from the volume's fsGroup:
+              # the gateway also refuses a HERMES_HOME that is group/world
+              # writable ("unsafe_control_permissions ... chmod go-w"). Both
+              # containers run as the same assigned UID, so owner-only is fine.
+              chmod 0700 /data/hermes
+              rm -rf /data/hermes/plugins
+              mkdir -p /data/hermes/{skills,sessions,logs,memories,cache/models,plugins}
               # Always overwrite .env and SOUL.md from their sources
-              cp /secrets/env/.env /data/.env
-              cp /soul/SOUL.md /data/SOUL.md
+              cp /secrets/env/.env /data/hermes/.env
+              cp /soul/SOUL.md /data/hermes/SOUL.md
               # Always overwrite config.yaml from the chart secret (like .env and SOUL.md)
-              cp /secrets/config/config.yaml /data/config.yaml
+              cp /secrets/config/config.yaml /data/hermes/config.yaml
+              # Ekko Studio writes its MCP servers into the SHARED config.yaml with
+              # `command: /opt/node/bin/node` -- correct inside the Studio image,
+              # absent from this one (node is at /usr/bin/node). Without this shim
+              # the agent parks every ekko-studio-* MCP server with
+              # FileNotFoundError: /opt/node/bin/node.
+              mkdir -p /opt/node-shim/bin && ln -sf /usr/bin/node /opt/node-shim/bin/node
           volumeMounts:
+            - name: node-shim
+              mountPath: /opt/node-shim
             - name: hermes-data
               mountPath: /data
             - name: hermes-env
@@ -59,11 +78,6 @@ spec:
             - name: soul
               mountPath: /soul
               readOnly: true
-            {{- if .Values.mlflow.trackingUri }}
-            - name: hermes-otel-config
-              mountPath: /hermes-otel
-              readOnly: true
-            {{- end }}
 
       containers:
         - name: hermes-agent
@@ -79,12 +93,80 @@ spec:
               value: {{ $val | quote }}
             {{- end }}
           volumeMounts:
+            - name: node-shim
+              mountPath: /opt/node
             - name: hermes-data
-              mountPath: /app/.hermes
+              mountPath: /app/data
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
 
+      {{- if and .Values.studio .Values.studio.enabled }}
+        # Ekko Studio sidecar -- same pod so that Studio's own model proxy
+        # (127.0.0.1:8648), which it writes into the shared config.yaml, is
+        # actually reachable by the agent container.
+        - name: ekko-studio
+          image: "{{ .Values.studio.image.repository }}:{{ .Values.studio.image.tag }}"
+          imagePullPolicy: {{ .Values.studio.image.pullPolicy }}
+          ports:
+            # NOT named "http": port names must be unique within a pod and the
+            # agent container already uses that name for 8787.
+            - name: studio
+              containerPort: 8648
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8648"
+            - name: BIND_HOST
+              value: "0.0.0.0"
+            - name: HOME
+              value: /app
+            - name: HERMES_HOME
+              value: /app/data/hermes
+            - name: HERMES_BIN
+              value: /opt/hermes/venv/bin/hermes
+            - name: HERMES_WEB_UI_HOME
+              value: /app/data/hermes/studio
+            # The agent container owns `hermes gateway run` for this HERMES_HOME.
+            - name: HERMES_WEB_UI_DISABLE_GATEWAY_AUTOSTART
+              value: "1"
+            - name: HERMES_LAN_DISCOVERY_ENABLED
+              value: "false"
+            - name: PROFILE
+              value: {{ .Values.studio.profile | default "default" | quote }}
+            - name: WORKSPACE_BASE
+              value: /app/data/hermes
+            - name: CORS_ORIGINS
+              value: {{ printf "https://%s" .Values.studio.routeHost | quote }}
+            - name: AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.agent.name }}-studio
+                  key: AUTH_TOKEN
+          volumeMounts:
+            - name: hermes-data
+              mountPath: /app/data
+          resources:
+            {{- toYaml .Values.studio.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: studio
+            initialDelaySeconds: 60
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: studio
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      {{- end }}
       volumes:
+        - name: node-shim
+          emptyDir: {}
         - name: hermes-env
           secret:
             secretName: {{ .Values.agent.name }}-secrets
@@ -94,11 +176,6 @@ spec:
         - name: soul
           configMap:
             name: {{ .Values.agent.name }}-soul
-        {{- if .Values.mlflow.trackingUri }}
-        - name: hermes-otel-config
-          configMap:
-            name: {{ .Values.agent.name }}-hermes-otel
-        {{- end }}
         - name: hermes-data
           persistentVolumeClaim:
             claimName: {{ .Values.agent.name }}-data

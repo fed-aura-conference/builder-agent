@@ -2,13 +2,14 @@
 ---
 # Ekko Studio (EKKOLearnAI/ekko-studio) — built from Containerfile.studio.
 #
-# Studio drives Hermes through the filesystem and the local `hermes` CLI, not
-# over HTTP, so it is wired to the SAME PVC as the agent rather than to the
-# agent's Service. The image carries its own hermes CLI (it is built FROM the
-# agent image) and reads the profiles, config.yaml and sessions the agent writes.
-#
-# Gateway autostart is off: the hermes-agent pod already owns
-# `hermes gateway run` against this HERMES_HOME.
+# Studio runs as a SIDECAR in the agent's pod (see deployment.yaml), not as its
+# own Deployment. That is not a packaging preference, it is required: Studio
+# rewrites the shared config.yaml to route the model through its own proxy at
+# http://127.0.0.1:8648/api/ekko-studio/models/v1. Across two pods that
+# address resolves to nothing and every agent turn fails with
+# APIConnectionError. In one pod, localhost is Studio, so the rewrite is
+# correct. Sharing the pod also means sharing the PVC for free -- no RWO
+# node-affinity trick needed.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -20,100 +21,6 @@ type: Opaque
 stringData:
   AUTH_TOKEN: {{ .Values.studio.authToken | quote }}
 ---
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ .Values.agent.name }}-studio
-  namespace: {{ .Values.agent.namespace }}
-  labels:
-    app: {{ .Values.agent.name }}-studio
-spec:
-  replicas: 1
-  # Studio keeps SQLite state on the PVC — never scale past one pod.
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app: {{ .Values.agent.name }}-studio
-  template:
-    metadata:
-      labels:
-        app: {{ .Values.agent.name }}-studio
-    spec:
-      # Must land on the same node as the agent so the RWO PVC can be shared.
-      affinity:
-        podAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-          - labelSelector:
-              matchLabels:
-                app: {{ .Values.agent.name }}
-            topologyKey: kubernetes.io/hostname
-      securityContext:
-        runAsNonRoot: true
-      containers:
-      - name: ekko-studio
-        image: "{{ .Values.studio.image.repository }}:{{ .Values.studio.image.tag }}"
-        imagePullPolicy: {{ .Values.studio.image.pullPolicy }}
-        ports:
-        - name: http
-          containerPort: 8648
-          protocol: TCP
-        env:
-        - name: PORT
-          value: "8648"
-        - name: BIND_HOST
-          value: "0.0.0.0"
-        - name: HOME
-          value: /app
-        - name: HERMES_HOME
-          value: /app/.hermes
-        - name: HERMES_BIN
-          value: /opt/hermes/venv/bin/hermes
-        - name: HERMES_WEB_UI_HOME
-          value: /app/.hermes/studio
-        # The agent pod owns the gateway for this HERMES_HOME.
-        - name: HERMES_WEB_UI_DISABLE_GATEWAY_AUTOSTART
-          value: "1"
-        - name: HERMES_LAN_DISCOVERY_ENABLED
-          value: "false"
-        - name: PROFILE
-          value: {{ .Values.studio.profile | default "default" | quote }}
-        - name: WORKSPACE_BASE
-          value: /app/.hermes
-        # Route terminates TLS at the edge and rewrites Host.
-        - name: CORS_ORIGINS
-          value: {{ printf "https://%s" .Values.studio.routeHost | quote }}
-        - name: AUTH_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: {{ .Values.agent.name }}-studio
-              key: AUTH_TOKEN
-        volumeMounts:
-        - name: hermes-data
-          mountPath: /app/.hermes
-        resources:
-          {{- toYaml .Values.studio.resources | nindent 10 }}
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: http
-          initialDelaySeconds: 60
-          periodSeconds: 15
-        readinessProbe:
-          httpGet:
-            path: /health
-            port: http
-          initialDelaySeconds: 20
-          periodSeconds: 10
-        securityContext:
-          allowPrivilegeEscalation: false
-          capabilities:
-            drop: ["ALL"]
-      volumes:
-      - name: hermes-data
-        persistentVolumeClaim:
-          claimName: {{ .Values.agent.name }}-data
----
 apiVersion: v1
 kind: Service
 metadata:
@@ -122,12 +29,13 @@ metadata:
   labels:
     app: {{ .Values.agent.name }}-studio
 spec:
+  # Selects the AGENT pod: Studio is a container inside it.
   selector:
-    app: {{ .Values.agent.name }}-studio
+    app: {{ .Values.agent.name }}
   ports:
   - name: http
     port: 8648
-    targetPort: http
+    targetPort: studio
     protocol: TCP
   type: ClusterIP
 ---

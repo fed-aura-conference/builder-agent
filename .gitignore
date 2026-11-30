@@ -29,3 +29,9 @@ Thumbs.db
 *.swp
 .idea/
 .vscode/
+
+# Belt and braces: the dash spelling is used in other repos of ours and is
+# NOT matched by *.local.yaml
+values-local.yaml
+values-*.yaml
+secrets-local.yaml

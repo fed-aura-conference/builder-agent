@@ -153,3 +153,22 @@ helm template mattermost ./mattermost-ocp -n mattermost \
 
 The only reported difference is a single trailing blank line, which `helm get
 manifest` adds and `helm template` does not.
+
+### Install-verified
+
+Installed from this folder onto a clean OpenShift 5.0.1 cluster
+(`ocp.p6gfm.sandbox2308`, no operator, no namespaces) on 2026-11-30, following
+the steps in [Deploying](#deploying) verbatim. Result: operator ready, CR
+`stable` in under a minute, both pods `Running` under the `anyuid` SCC, both
+PVCs bound on `gp3-csi`, and `GET /api/v4/system/ping` returning
+`{"status":"OK"}` through the Route.
+
+Diffing that install's manifest against cai-prod's:
+
+```bash
+diff <(helm get manifest mattermost -n mattermost --kube-context <sandbox>) \
+     <(helm get manifest mattermost -n mattermost --kube-context <cai-prod>)
+```
+
+4 differing lines out of 291 — the generated PostgreSQL password and the three
+connection strings derived from it. Every other resource is identical.

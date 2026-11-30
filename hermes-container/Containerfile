@@ -1,5 +1,43 @@
-# Hermes Agent - UBI9 Container Image
+# Hermes Agent - UBI9 Container Image (current upstream)
 # Multi-stage: build deps, then slim runtime
+#
+# Built from current upstream NousResearch/hermes-agent. Two things this
+# has to do differently from a naive `pip install .`:
+#
+# 1. PYTHON 3.14, NOT THE BASE IMAGE'S 3.12.
+#    Upstream marker-gates every one of its 47 core dependencies on
+#    `python_version >= '3.14'` ("we *only* support 3.14, BUT we need to allow
+#    old hermes installs on <3.14 to get thru their update step" --
+#    pyproject.toml). Installed under 3.12, pip resolves ZERO core deps and
+#    the CLI dies on `No module named 'dotenv'`. pm/lock.json pins a
+#    standalone CPython 3.14.9; upstream's own Dockerfile symlinks that over
+#    the distro python rather than using it. This image does the same via uv,
+#    keeping UBI9 as the OS layer.
+#
+# 2. EDITABLE INSTALL, NOT `pip install .`.
+#    Current upstream ships a setup.py that refuses wheel and sdist builds
+#    outside a Nix sandbox -- `pip install .` dies with "Building wheels or
+#    sdists for hermes-agent is not supported". The guard landed in d84e11af
+#    (2026-07-22, "rip out brew + pip/PyPI wheel support"); the RHRolun fork
+#    branched before it, which is why that build still works. The guard
+#    exempts editable installs by design: `-e` goes through PEP 660
+#    build_editable, which never calls bdist_wheel.
+#
+# Two consequences of the editable install, both load-bearing:
+#   a. The checkout and the interpreter must live at the SAME paths at runtime
+#      as at build time -- an editable install and a venv's pyvenv.cfg both
+#      hard-code them. Hence /opt/hermes/src and /opt/python in both stages.
+#   b. Upstream's root single-file modules (hermes_state.py, toolsets.py,
+#      run_agent.py, ...) are not in [tool.setuptools.packages.find]; setup.py
+#      derives py_modules only when building a wheel, which an editable
+#      install never does. PYTHONPATH must include the checkout root.
+#
+# Not included: web_dist / tui_dist, and the pm-provisioned node/chromium/
+# ffmpeg/ripgrep toolchain that upstream's own image stages. Those are Node
+# build products and runtime tools with no stage here, so the dashboard and
+# TUI assets are absent and the gateway runs headless; the web UI is a
+# separate concern; the dashboard is not served here. Browser and media tools are
+# unavailable to the agent unless added.
 
 FROM registry.access.redhat.com/ubi9/python-312:latest AS builder
 
@@ -7,31 +45,57 @@ FROM registry.access.redhat.com/ubi9/python-312:latest AS builder
 USER root
 RUN dnf install -y \
     gcc \
+    gcc-c++ \
+    make \
     git \
     && dnf clean all
 
-WORKDIR /build
+# uv provides the standalone CPython 3.14 build (python-build-standalone --
+# the same family pm/lock.json pins) and the installer front end.
+# Pinned to the uv version in upstream's pm/lock.json.
+ARG UV_VERSION=0.13.5
+# NOTE: not PYTHON_VERSION -- the ubi9/python-312 base sets ENV PYTHON_VERSION=3.12,
+# and an image ENV shadows a same-named ARG, which silently built a 3.12 venv.
+ARG HERMES_PYTHON_VERSION=3.14
+RUN pip install --no-cache-dir "uv==${UV_VERSION}"
 
-# Clone Hermes Agent
-RUN git clone --depth 1 https://github.com/nousresearch/hermes-agent.git hermes-agent
+# Interpreter lives at a fixed path: the venv's pyvenv.cfg records it, so the
+# runtime stage must see it at the identical location.
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+RUN uv python install "${HERMES_PYTHON_VERSION}"
 
-WORKDIR /build/hermes-agent
+# Upstream ref to build. Accepts a branch, tag, or full commit SHA; pin to a
+# SHA for reproducible rebuilds -- upstream moves fast and does not promise
+# that today's config.yaml keys survive.
+ARG HERMES_REPO=https://github.com/NousResearch/hermes-agent.git
+ARG HERMES_REF=main
 
-# Create virtual environment and install Hermes
-RUN python -m venv /opt/hermes/venv
-ENV PATH="/opt/hermes/venv/bin:$PATH"
-RUN pip install --no-cache-dir ".[slack]" ".[mcp]"
+# Clone Hermes Agent. git init + fetch (rather than `clone --branch`) so
+# HERMES_REF may be a bare SHA as well as a branch or tag.
+RUN git init /opt/hermes/src \
+    && git -C /opt/hermes/src remote add origin "${HERMES_REPO}" \
+    && git -C /opt/hermes/src fetch --depth 1 origin "${HERMES_REF}" \
+    && git -C /opt/hermes/src checkout FETCH_HEAD \
+    && git -C /opt/hermes/src rev-parse HEAD > /opt/hermes/src/.hermes-revision
 
-# Install common Python deps used by Hermes tools
-RUN pip install --no-cache-dir \
-    pyyaml \
-    faster-whisper \
-    opentelemetry-api \
-    opentelemetry-sdk \
-    opentelemetry-exporter-otlp-proto-http \
-    ddgs \
-    \
-    && rm -rf ~/.cache/pip
+WORKDIR /opt/hermes/src
+
+# Virtual environment on the managed 3.14, never the base image's 3.12.
+RUN uv venv --python "${HERMES_PYTHON_VERSION}" --python-preference only-managed /opt/hermes/venv
+ENV PATH="/opt/hermes/venv/bin:$PATH" \
+    VIRTUAL_ENV=/opt/hermes/venv \
+    PYTHONPATH=/opt/hermes/src
+
+# Editable install -- see note 2 in the header.
+# Extras: [mcp] for MCP tool servers, [ddgs] for web search. Deliberately NOT
+# [slack] (this agent talks to Mattermost, whose adapter needs only stdlib plus
+# core aiohttp/websockets), nor [stt-whisper] (pulls faster-whisper +
+# ctranslate2 for voice), nor [otlp] (no tracing backend wired up).
+RUN uv pip install --no-cache -e ".[mcp,ddgs]" pyyaml
+
+# OpenShift runs the container as an arbitrary UID in the root group, so
+# everything it must read has to be world-readable.
+RUN chmod -R a+rX /opt/hermes /opt/python
 
 # =====================================================================
 # Runtime stage
@@ -48,16 +112,32 @@ RUN dnf install -y \
 
 WORKDIR /app
 
-# Copy venv from builder
+# Copy the interpreter, the venv, AND the source checkout. None is optional:
+# the venv points at /opt/python, the editable install points at
+# /opt/hermes/src, and Hermes resolves its bundled assets (locales, skills,
+# optional-mcps, plugin manifests) from that checkout.
+COPY --from=builder /opt/python /opt/python
 COPY --from=builder /opt/hermes/venv /opt/hermes/venv
+COPY --from=builder /opt/hermes/src /opt/hermes/src
 
-# Ensure Hermes CLI is on PATH
-ENV PATH="/opt/hermes/venv/bin:$PATH"
+# Ensure Hermes CLI is on PATH; PYTHONPATH exposes the root single-file modules
+ENV PATH="/opt/hermes/venv/bin:$PATH" \
+    VIRTUAL_ENV=/opt/hermes/venv \
+    PYTHONPATH=/opt/hermes/src
 
 # Hermes home directory (where config.yaml, .env, state.db, sessions, etc. live)
 ENV HERMES_HOME=/app/.hermes
+
+# Ekko Studio shares this agent's PVC and writes its MCP server definitions into
+# the shared config.yaml using its own node path (/opt/node/bin/node). Provide
+# that path here so the agent can actually launch those servers. The chart also
+# mounts an emptyDir shim at /opt/node for images built before this line.
+RUN mkdir -p /opt/node/bin && ln -sf /usr/bin/node /opt/node/bin/node
+
  # Pre-create directory structure
-RUN mkdir -p /app/.hermes/{skills,sessions,logs,memories,cache,cache/models}
+RUN mkdir -p /app/.hermes/{skills,sessions,logs,memories,cache,cache/models} \
+    && chgrp -R 0 /app \
+    && chmod -R g=u /app
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \

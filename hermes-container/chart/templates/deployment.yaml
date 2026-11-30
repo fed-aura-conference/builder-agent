@@ -1,0 +1,104 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.agent.name }}
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Values.agent.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.agent.name }}
+    spec:
+      serviceAccountName: {{ .Values.agent.name }}
+
+      initContainers:
+        - name: init-hermes
+          image: {{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag }}
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              rm -rf /data/plugins
+              mkdir -p /data/{skills,sessions,logs,memories,cache/models,mem0,plugins}
+              # Shared token directory — auth-ui writes here, Hermes reads it.
+              # Must be world-writable because auth-ui runs as a different UID on the same RWO PVC.
+              mkdir -p /data/user-tokens && chmod 777 /data/user-tokens
+              # Clone all plugins (always pull latest)
+              git clone --depth 1 https://github.com/rh-aiservices-bu/cai-krew.git /tmp/cai-krew
+              cp -r /tmp/cai-krew/hermes-plugins/* /data/plugins/
+              {{- if .Values.mlflow.trackingUri }}
+              HERMES_HOME=/data hermes plugins install briancaffey/hermes-otel || echo "WARN: hermes-otel install failed, tracing disabled"
+              HERMES_HOME=/data hermes plugins enable hermes_otel || echo "WARN: hermes-otel enable failed"
+              mkdir -p /data/plugins/hermes_otel
+              cp /hermes-otel/config.yaml /data/plugins/hermes_otel/config.yaml
+              SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+              sed -i "s|__SA_TOKEN__|${SA_TOKEN}|g" /data/plugins/hermes_otel/config.yaml
+              {{- end }}
+              # Always overwrite .env and SOUL.md from their sources
+              cp /secrets/env/.env /data/.env
+              cp /soul/SOUL.md /data/SOUL.md
+              # Always overwrite config.yaml from the chart secret (like .env and SOUL.md)
+              cp /secrets/config/config.yaml /data/config.yaml
+          volumeMounts:
+            - name: hermes-data
+              mountPath: /data
+            - name: hermes-env
+              mountPath: /secrets/env
+              readOnly: true
+            - name: config
+              mountPath: /secrets/config
+              readOnly: true
+            - name: soul
+              mountPath: /soul
+              readOnly: true
+            {{- if .Values.mlflow.trackingUri }}
+            - name: hermes-otel-config
+              mountPath: /hermes-otel
+              readOnly: true
+            {{- end }}
+
+      containers:
+        - name: hermes-agent
+          image: {{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag }}
+          imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8787
+              protocol: TCP
+          env:
+            {{- range $key, $val := .Values.env }}
+            - name: {{ $key }}
+              value: {{ $val | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: hermes-data
+              mountPath: /app/.hermes
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+
+      volumes:
+        - name: hermes-env
+          secret:
+            secretName: {{ .Values.agent.name }}-secrets
+        - name: config
+          secret:
+            secretName: {{ .Values.configSecret.name }}
+        - name: soul
+          configMap:
+            name: {{ .Values.agent.name }}-soul
+        {{- if .Values.mlflow.trackingUri }}
+        - name: hermes-otel-config
+          configMap:
+            name: {{ .Values.agent.name }}-hermes-otel
+        {{- end }}
+        - name: hermes-data
+          persistentVolumeClaim:
+            claimName: {{ .Values.agent.name }}-data

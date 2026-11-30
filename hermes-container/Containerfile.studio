@@ -1,0 +1,200 @@
+# Ekko Studio (EKKOLearnAI/ekko-studio) — OpenShift-compatible image
+#
+# Ekko Studio is NOT a thin frontend. It is a Vue SPA plus a Node/Koa backend
+# that DRIVES a local Hermes install: it shells out to the `hermes` CLI, spawns
+# the Python agent bridge, and reads/writes HERMES_HOME directly (config.yaml,
+# state.db, sessions/, skills/). It has no "remote Hermes" mode — the
+# HERMES_GATEWAY_URL / GATEWAY_HOST / GATEWAY_PORT variables in its README are
+# documented but unimplemented (they appear only in a doc comment).
+#
+# So this image is built FROM the Hermes agent image: Studio gets the hermes CLI
+# and venv it needs, and is wired to the SAME HERMES_HOME PVC as the running
+# hermes-agent pod. That shared PVC — not a Service — is how Studio "points at"
+# the Hermes deployment: same profiles, same config, same sessions.
+#
+# Gateway autostart is disabled here because the hermes-agent Deployment already
+# runs `hermes gateway run` against that HERMES_HOME; letting Studio spawn a
+# second one would fight over the runtime lock.
+#
+# Build:
+#   podman build --platform linux/amd64 \
+#     -t quay.io/rlundber/ekko-studio:0.1 \
+#     -f Containerfile.studio .
+#
+# Build args:
+#   HERMES_IMAGE   Hermes agent image to layer onto (must contain /opt/hermes/venv)
+#   EKKO_REF       git ref of ekko-studio to build (branch, tag, or commit SHA)
+#   NODE_VERSION   Node.js to install (ekko-studio requires >= 23)
+
+ARG HERMES_IMAGE=quay.io/rlundber/hermes-container:0.19
+ARG NODE_VERSION=24.22.1
+ARG EKKO_REPO=https://github.com/EKKOLearnAI/ekko-studio.git
+ARG EKKO_REF=ab2d78005bf6111af913f05031ec3890161c144e
+
+# =====================================================================
+# Stage 1: UBI9 + Node.js
+#
+# Node comes from nodejs.org because UBI9 has no nodejs >= 23 module, and
+# native addons (node-pty, sharp, sherpa-onnx) must be compiled against the
+# SAME glibc as the runtime — so the builder shares the UBI9 base rather than
+# using a Debian node image.
+# =====================================================================
+FROM registry.access.redhat.com/ubi9/python-312:latest AS node-base
+
+USER root
+ARG NODE_VERSION
+
+RUN set -eux; \
+    case "$(uname -m)" in \
+      x86_64)  NODE_ARCH=x64 ;; \
+      aarch64) NODE_ARCH=arm64 ;; \
+      *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
+      -o /tmp/node.tar.gz; \
+    mkdir -p /opt/node; \
+    tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1; \
+    rm -f /tmp/node.tar.gz
+
+# Node lives in /opt/node, not /usr/local: Studio's docs warn against mounting
+# over the directory that holds the Node runtime, and a persistent volume for
+# coding-agent npm installs can land under /usr/local in some setups.
+ENV PATH="/opt/node/bin:$PATH"
+
+# =====================================================================
+# Stage 2: build the Studio bundle
+# =====================================================================
+FROM node-base AS build
+
+ARG EKKO_REPO
+ARG EKKO_REF
+
+# gcc-c++/make: node-pty native build. git: source checkout.
+# python3 for node-gyp is already present in the python-312 base.
+RUN dnf install -y gcc gcc-c++ make git && dnf clean all
+
+WORKDIR /build
+
+RUN git init ekko-studio \
+    && cd ekko-studio \
+    && git remote add origin "${EKKO_REPO}" \
+    && git fetch --depth 1 origin "${EKKO_REF}" \
+    && git checkout FETCH_HEAD
+
+WORKDIR /build/ekko-studio
+
+# vue-tsc + vite over this tree exceeds the default heap.
+ENV NODE_OPTIONS=--max-old-space-size=4096
+
+# --ignore-scripts keeps third-party postinstall hooks out of the build, then
+# node-pty is rebuilt explicitly because it needs its native addon.
+RUN npm ci --ignore-scripts && npm rebuild node-pty
+
+# Produces dist/ (client bundle + esbuild-ed server) via vue-tsc, vite and
+# scripts/build-server.mjs, then drops devDependencies from node_modules.
+RUN npm run build && npm prune --omit=dev
+
+# Fails the build rather than the pod if libvips/sharp cannot load here.
+RUN npm run verify:sharp-runtime
+
+# =====================================================================
+# Stage 3: runtime — Hermes image + Node + Studio bundle
+# =====================================================================
+FROM ${HERMES_IMAGE}
+
+USER root
+
+COPY --from=node-base /opt/node /opt/node
+
+WORKDIR /app
+
+COPY --from=build /build/ekko-studio/package.json ./package.json
+COPY --from=build /build/ekko-studio/bin ./bin
+COPY --from=build /build/ekko-studio/dist ./dist
+COPY --from=build /build/ekko-studio/node_modules ./node_modules
+
+# -----------------------------------------------------------------------
+# Runtime configuration
+#
+# HERMES_HOME                            shared with the hermes-agent pod; must
+#                                        match the PVC mountPath in both Deployments
+# HERMES_BIN                             CLI from the base image's venv
+# HERMES_WEB_UI_HOME                     Studio state (auth token, DB, logs) —
+#                                        kept inside HERMES_HOME so it persists
+#                                        on the same PVC
+# HERMES_WEB_UI_DISABLE_GATEWAY_AUTOSTART the hermes-agent pod owns the gateway
+# HERMES_LAN_DISCOVERY_ENABLED           no UDP broadcast responder in-cluster
+# NPM_CONFIG_PREFIX                      coding-agent CLIs installed from the UI
+#                                        land on the PVC, surviving restarts
+# -----------------------------------------------------------------------
+ENV NODE_ENV=production \
+    HOME=/app \
+    PORT=8648 \
+    BIND_HOST=0.0.0.0 \
+    HERMES_HOME=/app/.hermes \
+    HERMES_BIN=/opt/hermes/venv/bin/hermes \
+    HERMES_WEB_UI_HOME=/app/.hermes/studio \
+    HERMES_WEB_UI_DISABLE_GATEWAY_AUTOSTART=1 \
+    HERMES_LAN_DISCOVERY_ENABLED=false \
+    WORKSPACE_BASE=/app/.hermes \
+    NPM_CONFIG_PREFIX=/app/.hermes/studio/coding-agent/npm \
+    PATH=/app/.hermes/studio/coding-agent/npm/bin:/opt/node/bin:/opt/hermes/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# The Python agent bridge executes every Hermes Agent chat run, and it locates
+# run_agent.py by probing for a hermes-agent SOURCE CHECKOUT. Hermes is
+# pip-installed in the base image, so run_agent.py sits in site-packages and no
+# probe finds it: the bridge exits 1 and chat fails while /health still says ok.
+#
+# Setting HERMES_AGENT_ROOT does NOT fix this. Studio's runtime selection calls
+# clearManagedRuntimeEnvironment(), which deletes HERMES_AGENT_ROOT,
+# HERMES_BIN and HERMES_AGENT_BRIDGE_PYTHON from process.env and re-derives
+# them from the Hermes installation it picked.
+#
+# So expose site-packages at a path Studio already probes —
+# agentRootCandidates() in services/runtime/installation.ts tries
+# <hermes-bin>/../lib/hermes-agent. Globbed rather than hardcoded to python3.12
+# so a base-image Python bump does not silently break chat.
+RUN set -eux; \
+    for d in /opt/hermes/venv/lib/python*/site-packages; do \
+      if [ -f "$d/run_agent.py" ]; then \
+        ln -sfn "$d" /opt/hermes/venv/lib/hermes-agent; \
+        break; \
+      fi; \
+    done; \
+    test -f /opt/hermes/venv/lib/hermes-agent/run_agent.py
+
+# The base image declares VOLUME /app/.hermes, so anything written there at
+# build time is discarded — the state directories are created at startup
+# instead, on whatever volume is actually mounted.
+RUN printf '%s\n' \
+    '#!/usr/bin/env bash' \
+    'set -euo pipefail' \
+    '' \
+    'mkdir -p "${HERMES_WEB_UI_HOME}" "${NPM_CONFIG_PREFIX}"' \
+    '' \
+    '# OpenShift assigns an arbitrary UID with gid 0. Without a passwd entry,' \
+    "# Node's os.homedir() and anything shelling out to the Hermes CLI see no home." \
+    'if ! getent passwd "$(id -u)" >/dev/null 2>&1; then' \
+    '  echo "studio:x:$(id -u):0:Ekko Studio:/app:/sbin/nologin" >> /etc/passwd 2>/dev/null || true' \
+    'fi' \
+    '' \
+    'exec /app/bin/start-studio-all.sh "$@"' \
+    > /usr/local/bin/start-studio.sh \
+    && chmod 0755 /usr/local/bin/start-studio.sh
+
+# Group-0 ownership is what makes the arbitrary UID OpenShift assigns able to
+# write here (/etc/passwd included, for the startup append above).
+RUN chgrp -R 0 /app /etc/passwd \
+    && chmod -R g=u /app \
+    && chmod g=u /etc/passwd
+
+EXPOSE 8648
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -sf http://localhost:8648/health || exit 1
+
+# Non-root required by OpenShift SCC (the actual UID is assigned at admission).
+USER 1001
+
+ENTRYPOINT ["/usr/local/bin/tini", "--", "/usr/local/bin/start-studio.sh"]
+CMD []

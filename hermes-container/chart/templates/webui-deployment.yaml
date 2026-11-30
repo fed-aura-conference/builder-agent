@@ -1,0 +1,120 @@
+{{- if and .Values.webui .Values.webui.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.agent.name }}-webui
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}-webui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Values.agent.name }}-webui
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.agent.name }}-webui
+    spec:
+      # Must land on the same node as the agent so the RWO PVC can be shared.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: {{ .Values.agent.name }}
+            topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+      containers:
+      - name: hermes-webui
+        image: "{{ .Values.webui.image.repository }}:{{ .Values.webui.image.tag }}"
+        imagePullPolicy: {{ .Values.webui.image.pullPolicy }}
+        ports:
+        - name: http
+          containerPort: 8787
+          protocol: TCP
+        env:
+        - name: HERMES_HOME
+          value: /app/.hermes
+        - name: HERMES_WEBUI_HOST
+          value: "0.0.0.0"
+        - name: HERMES_WEBUI_PORT
+          value: "8787"
+        - name: HERMES_WEBUI_STATE_DIR
+          value: /app/.hermes/webui
+        - name: HERMES_SKIP_CHMOD
+          value: "1"
+        - name: HERMES_WEBUI_PASSWORD
+          value: {{ .Values.webui.password | quote }}
+        - name: HERMES_WEBUI_TRUST_FORWARDED_HOST
+          value: "1"
+        - name: HERMES_WEBUI_TRUST_FORWARDED_PROTO
+          value: "1"
+        volumeMounts:
+        - name: hermes-data
+          mountPath: /app/.hermes
+        resources:
+          requests:
+            cpu: "200m"
+            memory: "256Mi"
+          limits:
+            cpu: "1"
+            memory: "1Gi"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8787
+          initialDelaySeconds: 30
+          periodSeconds: 15
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8787
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+      volumes:
+      - name: hermes-data
+        persistentVolumeClaim:
+          claimName: {{ .Values.agent.name }}-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.agent.name }}-webui
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}-webui
+spec:
+  selector:
+    app: {{ .Values.agent.name }}-webui
+  ports:
+  - name: http
+    port: 8787
+    targetPort: 8787
+    protocol: TCP
+  type: ClusterIP
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ .Values.agent.name }}-webui
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}-webui
+spec:
+  host: {{ .Values.webui.routeHost }}
+  to:
+    kind: Service
+    name: {{ .Values.agent.name }}-webui
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+{{- end }}

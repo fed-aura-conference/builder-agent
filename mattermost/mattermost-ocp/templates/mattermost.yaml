@@ -1,0 +1,65 @@
+apiVersion: installation.mattermost.com/v1beta1
+kind: Mattermost
+metadata:
+  name: {{ include "mattermost-ocp.mattermost.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mattermost-ocp.labels" . | nindent 4 }}
+spec:
+  image: {{ .Values.mattermost.image }}
+  version: {{ .Values.mattermost.version | quote }}
+  {{- if .Values.mattermost.size }}
+  size: {{ .Values.mattermost.size | quote }}
+  {{- end }}
+  replicas: {{ .Values.mattermost.replicas }}
+  ingress:
+    enabled: false
+  {{- if .Values.mattermost.licenseSecret }}
+  licenseSecret: {{ .Values.mattermost.licenseSecret | quote }}
+  {{- end }}
+  database:
+    {{- if .Values.postgresql.enabled }}
+    external:
+      secret: {{ include "mattermost-ocp.db-secret.name" . }}
+    {{- else if .Values.externalDatabase.secret }}
+    external:
+      secret: {{ .Values.externalDatabase.secret | quote }}
+    {{- end }}
+  fileStore:
+    {{- if eq .Values.fileStore.type "s3" }}
+    external:
+      url: {{ .Values.fileStore.s3.url | quote }}
+      bucket: {{ .Values.fileStore.s3.bucket | quote }}
+      {{- if .Values.fileStore.s3.existingSecret }}
+      secret: {{ .Values.fileStore.s3.existingSecret | quote }}
+      {{- else }}
+      secret: {{ include "mattermost-ocp.s3-secret.name" . }}
+      {{- end }}
+    {{- else }}
+    externalVolume:
+      volumeClaimName: {{ include "mattermost-ocp.mattermost.name" . }}-data
+    {{- end }}
+  {{- if or .Values.mattermost.mattermostEnv .Values.mattermost.siteUrl }}
+  mattermostEnv:
+    {{- if .Values.mattermost.siteUrl }}
+    - name: MM_SERVICESETTINGS_SITEURL
+      value: {{ .Values.mattermost.siteUrl | quote }}
+    {{- end }}
+    {{- with .Values.mattermost.mattermostEnv }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+  podTemplate:
+    {{- with .Values.mattermost.podSecurityContext }}
+    securityContext:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.mattermost.containerSecurityContext }}
+    containerSecurityContext:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- with .Values.mattermost.resources }}
+  scheduling:
+    resources:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}

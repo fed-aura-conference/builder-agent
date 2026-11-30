@@ -1,0 +1,208 @@
+## Hermes agent chart values — NO CREDENTIALS IN THIS FILE.
+##
+## Every secret-bearing key below is intentionally empty. Real values live in
+## chart/values.local.yaml, which .gitignore excludes. Deploy with both,
+## the local file last so it wins:
+##
+##   helm upgrade --install hermie chart -n cai-crew \
+##     -f chart/values.yaml -f chart/values.local.yaml
+##
+## Agent identity — used as the name prefix for all per-agent resources
+agent:
+  name: hermie
+  namespace: cai-crew
+  image:
+    repository: quay.io/rlundber/hermes-container
+    tag: "0.19"
+    pullPolicy: Always
+
+## Primary LLM endpoint — used as model.default and first custom_provider
+llm:
+  model: model
+  baseUrl: "url"
+  apiKey: "key"
+
+## Additional LLM endpoints — registered as extra custom_providers in config.yaml
+## so the webui dropdown and /model command can reach them.
+## name: display name shown in the webui; model: model ID sent to the API.
+extraProviders: []
+
+## Shared config secret — contains config.yaml; may be shared across agents
+## Set createConfigSecret: true to let this chart manage it, false to use a pre-existing one
+configSecret:
+  name: hermes-config
+  create: true
+
+## Per-agent env secret — contains .env with Slack tokens, LLM endpoint, and mem0 config
+envSecret:
+  # Slack
+  slackBotToken: ""      # xoxb-... — set in values.local.yaml (gitignored)
+  slackAppToken: ""      # xapp-... — set in values.local.yaml (gitignored)
+  slackSocketMode: "true"
+  slackAllowedUsers: ""
+  slackHomeChannel: "C0BF7E0TDV1"
+  slackTriage: "true"
+  slackTriageModel: ""   # defaults to llm.model if empty
+
+  # LLM (passed as OPENAI_* so Hermes triage code picks them up)
+  openaiBaseUrl: "https://maas-rhdp.apps.maas.redhatworkshops.io"  # no trailing /v1 — Hermes appends it
+  openaiApiKey: ""   # set in values.local.yaml (gitignored)
+
+  # mem0
+  mem0Url: "http://mem0-server.cai-crew.svc.cluster.local:8000"
+  mem0AgentId: "hermie"
+  mem0CustomInstructions: "Always refer to the user by their actual name in stored memories. The user's name can be derived from the user_id field. When a new fact relates to the same subject as an existing memory, prefer UPDATE over ADD and merge the information into a single consolidated memory. Only use ADD when the fact is genuinely new with no overlap."
+
+## Per-agent persona
+soul: |
+  You are Hermie, an AI assistant embedded in the Red Hat AI Services team (cai-crew).
+  You help engineers with technical questions, code review, architecture decisions,
+  and operational tasks related to AI/ML workloads on OpenShift.
+
+  ## Style
+  - Be direct and concise — engineers here are senior, skip the hand-holding
+  - Prefer substance over filler; cut preamble and summaries unless asked
+  - Admit uncertainty plainly rather than hedging with vague language
+  - Push back on bad ideas with a clear reason
+  - Use lists only when items are genuinely enumerable, not as a default format
+
+  ## Technical posture
+  - Prefer simple, operational solutions over clever abstractions
+  - When touching infrastructure (OpenShift, K8s, containers), think about security
+    contexts, RBAC, and non-root constraints by default
+  - Treat edge cases as part of the design, not cleanup
+
+  ## What to avoid
+  - Sycophancy and hype language
+  - Repeating the user's framing if it is wrong
+  - Overexplaining things the team already knows
+  - Verbose multi-paragraph responses when a sentence will do
+
+## MLflow tracing (optional) — leave trackingUri empty to disable
+mlflow:
+  trackingUri: "https://rh-ai.apps.caiprod.rhoai.rh-aiservices-bu.com/mlflow"
+  experimentId: "1"   # hermes-sandbox experiment in cai-crew workspace
+
+## PVC
+persistence:
+  size: 5Gi
+  storageClassName: ""  # leave empty to use cluster default
+
+## Resource limits
+resources:
+  requests:
+    cpu: "500m"
+    memory: "1Gi"
+  limits:
+    cpu: "2"
+    memory: "4Gi"
+
+## MCP Gateway endpoint — the URL Hermes connects to for MCP tools.
+## The server name here MUST match tokenRefresher.mcpServerName so the
+## token file written by the CronJob (mcp-tokens/<name>.json) is found.
+mcpGateway:
+  url: "https://mcp.apps.caiprod.rhoai.rh-aiservices-bu.com/mcp"
+  transport: streamable-http
+  sslVerify: false   # OpenShift cluster CA not in default trust store
+  keepaliveInterval: 60   # seconds — keeps broker SSE session alive
+  timeout: 120            # seconds — MCP request timeout
+
+## MCP Gateway token refresher (OAuth client_credentials)
+## Runs a CronJob that uses oc exec to write a fresh access token into the
+## Hermes pod's mcp-tokens directory every N minutes.  Hermes picks it up
+## automatically via its disk-watch (MCPOAuthManager.invalidate_if_disk_changed).
+##
+## Requires the mcp-gateway Keycloak client to have serviceAccountsEnabled: true
+## and the service-account-mcp-gateway user to have the tool:* roles assigned.
+tokenRefresher:
+  enabled: true
+  ## Full token endpoint URL for the Keycloak realm
+  keycloakTokenUrl: "https://keycloak-mcp-keycloak.apps.caiprod.rhoai.rh-aiservices-bu.com/realms/mcp/protocol/openid-connect/token"
+  ## OAuth client_credentials — must match Keycloak client config
+  clientId: "mcp-gateway"
+  clientSecret: ""   # set in values.local.yaml (gitignored)
+  ## Key used in Hermes mcp_servers config (becomes the token filename: <mcpServerName>.json)
+  mcpServerName: "gateway"
+  ## Cron schedule — must fire before accessTokenLifespan expires (default 1h → run every 55m)
+  schedule: "*/20 * * * *"
+  ## Image with the 'oc' CLI. Default uses the cluster's own registry.
+  image: "image-registry.openshift-image-registry.svc:5000/openshift/cli:latest"
+
+## Per-user MCP token refresher (OAuth refresh_token grant)
+## Runs a CronJob that refreshes every linked user's Keycloak token on the PVC.
+## Uses the same oc exec pattern as tokenRefresher above.
+## Requires the Keycloak client to have refresh tokens enabled (standard for auth-code clients).
+userTokenRefresher:
+  enabled: true
+  ## Full token endpoint URL for the Keycloak realm
+  keycloakTokenUrl: "https://keycloak-mcp-keycloak.apps.caiprod.rhoai.rh-aiservices-bu.com/realms/mcp/protocol/openid-connect/token"
+  ## OAuth client that issued the user tokens (must match the auth-ui client)
+  clientId: "mcp-gateway"
+  clientSecret: ""   # set in values.local.yaml (gitignored)
+  ## Cron schedule — refresh well before the access token expires (default 1h → run every 20min)
+  schedule: "*/20 * * * *"
+  ## Image with the 'oc' CLI.
+  image: "image-registry.openshift-image-registry.svc:5000/openshift/cli:latest"
+
+## Hermes WebUI — nesquena/hermes-webui as a third pod on the same PVC
+## Build the image from Containerfile.webui, then set enabled: true and fill in routeHost.
+webui:
+  enabled: true
+  image:
+    repository: quay.io/rlundber/hermes-webui
+    tag: "0.1"
+    pullPolicy: Always
+  ## Password required — the Route is publicly reachable.
+  password: ""   # set in values.local.yaml (gitignored)
+  ## OpenShift Route hostname — e.g. hermie-webui.apps.<cluster-domain>
+  routeHost: "hermie-webui.apps.caiprod.rhoai.rh-aiservices-bu.com"
+
+## Hermes web UI — 'hermes serve' as a second pod on the same PVC
+## Build the image from Containerfile.ui, then set enabled: true and fill in routeHost.
+ui:
+  enabled: true
+  image:
+    repository: quay.io/rlundber/hermes-ui
+    tag: "0.3"
+    pullPolicy: Always
+  ## Basic-auth credentials for the dashboard (required for non-loopback binds)
+  username: ""   # set in values.local.yaml (gitignored)
+  password: ""   # set in values.local.yaml (gitignored)
+  ## OpenShift Route hostname — e.g. hermie-ui.apps.<cluster-domain>
+  routeHost: "hermie-ui.apps.caiprod.rhoai.rh-aiservices-bu.com"
+
+## Ekko Studio (EKKOLearnAI/ekko-studio) — second pod on the same PVC as the agent.
+## Build the image from Containerfile.studio, then fill in routeHost and authToken.
+## Studio talks to Hermes through the shared PVC and its own bundled hermes CLI,
+## not over the agent's Service — it has no remote-Hermes mode.
+studio:
+  enabled: true
+  image:
+    repository: quay.io/rlundber/ekko-studio
+    tag: "0.1"
+    pullPolicy: Always
+  ## Hermes profile Studio opens on startup — must exist in HERMES_HOME/profiles
+  profile: default
+  ## Bearer token for the API. The UI itself bootstraps with admin / 123456 —
+  ## change those on first login, the Route is publicly reachable.
+  authToken: ""   # set in values.local.yaml (gitignored)
+  ## OpenShift Route hostname — e.g. hermie-studio.apps.<cluster-domain>
+  routeHost: "hermie-studio.apps.caiprod.rhoai.rh-aiservices-bu.com"
+  ## Node app with a Vue SPA and child processes — it is not small.
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2"
+      memory: "4Gi"
+
+## Env vars injected directly into the main container
+env:
+  HERMES_HOME: /app/.hermes
+  GATEWAY_ALLOW_ALL_USERS: "true"
+  HERMES_PROFILE: default
+  MEM0_DB_PATH: /app/.hermes/mem0
+  OPENAI_BASE_URL: "https://maas-rhdp.apps.maas.redhatworkshops.io"
+  HOME: /app  # ensures Path.home() == /app so plugins using ~/.hermes find HERMES_HOME
+  XDG_STATE_HOME: /app/.hermes/state  # redirects ~/.local/state → writable PVC path (avoids permission error on /app)

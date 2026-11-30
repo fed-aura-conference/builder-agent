@@ -1,0 +1,91 @@
+# Hermes WebUI (nesquena/hermes-webui) — OpenShift-compatible image
+#
+# Runs the hermes-webui Flask/HTTP dashboard alongside the main Hermes agent,
+# sharing the same PVC (mounted at /app/.hermes in both containers).
+#
+# Build:
+#   podman build --platform linux/amd64 \
+#     -t quay.io/rlundber/hermes-webui:0.1 \
+#     -f Containerfile.webui .
+#
+# The image installs the RHRolun hermes-agent fork so the WebUI can spawn
+# hermes commands directly against the shared HERMES_HOME on the PVC.
+
+FROM registry.access.redhat.com/ubi9/python-312:latest AS builder
+
+USER root
+# curl-minimal is pre-installed in UBI9; only gcc and git are needed here.
+RUN dnf install -y gcc git && dnf clean all
+
+WORKDIR /build
+
+# Clone hermes-webui
+RUN git clone --depth 1 https://github.com/nesquena/hermes-webui.git hermes-webui
+
+# Clone hermes-agent (needed for running commands from the webui)
+RUN git clone --depth 1 https://github.com/RHRolun/hermes-agent.git hermes-agent
+
+# Single venv: hermes-agent + webui deps
+RUN python -m venv /opt/hermes/venv
+ENV PATH="/opt/hermes/venv/bin:$PATH"
+
+RUN pip install --no-cache-dir \
+    "/build/hermes-agent[slack]" \
+    "/build/hermes-agent[mcp]" \
+    pyyaml>=6.0 \
+    cryptography>=42.0 \
+    && rm -rf ~/.cache/pip
+
+# =====================================================================
+# Runtime stage
+# =====================================================================
+FROM registry.access.redhat.com/ubi9/python-312:latest
+
+USER root
+# curl-minimal is already present in the UBI9 base; installing curl would conflict.
+RUN dnf install -y git && dnf clean all \
+    && curl -Lo /usr/local/bin/tini \
+       https://github.com/krallin/tini/releases/download/v0.19.0/tini-amd64 \
+    && chmod +x /usr/local/bin/tini
+
+WORKDIR /app
+
+# Venv (hermes + webui deps)
+COPY --from=builder /opt/hermes/venv /opt/hermes/venv
+ENV PATH="/opt/hermes/venv/bin:$PATH"
+
+# webui source
+COPY --from=builder /build/hermes-webui /app/webui
+
+# Pre-create the .hermes stub so the mount point exists even without a PVC
+RUN mkdir -p /app/.hermes
+
+# -----------------------------------------------------------------------
+# OpenShift-safe defaults
+#
+# HERMES_WEBUI_HOST / PORT — bind all interfaces inside the container
+# HERMES_HOME              — must match the PVC mountPath in the Deployment
+# HERMES_WEBUI_STATE_DIR   — webui session/key storage within HERMES_HOME
+# HERMES_SKIP_CHMOD        — prevents the webui from chmod-ing PVC files
+#                            (cross-UID writes fail on RWO volumes)
+# -----------------------------------------------------------------------
+ENV HERMES_WEBUI_HOST=0.0.0.0 \
+    HERMES_WEBUI_PORT=8787 \
+    HERMES_HOME=/app/.hermes \
+    HERMES_WEBUI_STATE_DIR=/app/.hermes/webui \
+    HERMES_SKIP_CHMOD=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=8s --start-period=15s --retries=3 \
+    CMD curl -sf http://localhost:8787/health || exit 1
+
+# Non-root required by OpenShift SCC
+USER 1001
+
+WORKDIR /app/webui
+
+ENTRYPOINT ["/usr/local/bin/tini", "--"]
+CMD ["python3", "server.py"]

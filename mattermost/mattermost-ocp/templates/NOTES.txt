@@ -1,0 +1,25 @@
+Mattermost has been installed.
+
+{{- if .Values.route.enabled }}
+
+Access Mattermost at:
+{{- if .Values.route.host }}
+  https://{{ .Values.route.host }}
+{{- else }}
+  oc get route {{ include "mattermost-ocp.mattermost.name" . }} -n {{ .Release.Namespace }} -o jsonpath='{.spec.host}'
+{{- end }}
+{{- end }}
+
+Check deployment status:
+  oc get mattermost {{ include "mattermost-ocp.mattermost.name" . }} -n {{ .Release.Namespace }}
+  oc get pods -n {{ .Release.Namespace }}
+
+{{- if and .Values.postgresql.enabled (not .Values.postgresql.auth.password) }}
+
+WARNING: PostgreSQL password was auto-generated. Retrieve it with:
+  oc get secret {{ include "mattermost-ocp.postgresql.fullname" . }} -n {{ .Release.Namespace }} \
+    -o jsonpath='{.data.postgresql-password}' | base64 -d
+
+  Pin the password in your values file for safe helm upgrades:
+    postgresql.auth.password=<retrieved-password>
+{{- end }}

@@ -1,0 +1,18 @@
+{{- if eq .Values.fileStore.type "local" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "mattermost-ocp.mattermost.name" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mattermost-ocp.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.fileStore.local.accessMode | default "ReadWriteOnce" }}
+  {{- if .Values.fileStore.local.storageClass }}
+  storageClassName: {{ .Values.fileStore.local.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.fileStore.local.storageSize }}
+{{- end }}

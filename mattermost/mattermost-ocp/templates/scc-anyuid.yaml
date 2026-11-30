@@ -1,0 +1,35 @@
+{{- if .Values.scc.enabled }}
+{{- if .Values.postgresql.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mattermost-ocp.postgresql.fullname" . }}-anyuid
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mattermost-ocp.postgresql.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:anyuid
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "mattermost-ocp.postgresql.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mattermost-ocp.mattermost.name" . }}-anyuid
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mattermost-ocp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:anyuid
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "mattermost-ocp.mattermost.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

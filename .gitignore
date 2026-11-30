@@ -1,0 +1,31 @@
+# Local secret overlays — real credentials, never committed.
+# values.yaml carries the same keys with empty placeholders.
+values.local.yaml
+values.secret.yaml
+*.local.yaml
+
+# Rendered/populated env files (env.example is the committed template)
+.env
+*.env
+!env.example
+
+# Helm build artifacts
+charts/
+*.tgz
+
+# Kubeconfigs, tokens, keys
+kubeconfig
+*.kubeconfig
+*.pem
+*.key
+*.p12
+*.pfx
+auth.json
+mcp-tokens/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

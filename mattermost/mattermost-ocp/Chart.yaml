@@ -1,0 +1,15 @@
+apiVersion: v2
+name: mattermost-ocp
+description: Mattermost Team Edition for OpenShift using the Mattermost Operator
+type: application
+version: 0.1.0
+appVersion: 11.8.4
+home: https://mattermost.com
+sources:
+  - https://github.com/mattermost/mattermost
+  - https://github.com/mattermost/mattermost-operator
+keywords:
+  - mattermost
+  - openshift
+  - messaging
+  - collaboration

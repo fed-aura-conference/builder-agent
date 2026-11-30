@@ -1,0 +1,96 @@
+## Mattermost — rendered into a Mattermost CR that the operator reconciles
+## into a Deployment and a Service on 8065.
+mattermost:
+  ## Name of the CR, the Deployment, the Service and the Route.
+  name: mattermost
+  image: mattermost/mattermost-team-edition
+  version: 11.8.4
+  ## Operator sizing preset (100users … 25000users). Empty omits `size` from
+  ## the CR, letting the operator apply its own defaults — which is what the
+  ## live cai-prod install does. Setting this overrides replicas and resources.
+  size: ''
+  ## Team Edition does not cluster; keep this at 1.
+  replicas: 1
+  ## Empty lets Mattermost derive the site URL from the incoming request.
+  ## Set it to the Route host (https://...) if you hit absolute-URL issues.
+  siteUrl: ''
+  ## Extra env vars injected into the Mattermost pod, as name/value pairs.
+  mattermostEnv: []
+  ## Enterprise licence secret name; empty stays on Team Edition.
+  licenseSecret: ''
+  ## UID/GID 2000 is the upstream Mattermost image's own user. This needs the
+  ## anyuid SCC binding below, since OpenShift otherwise assigns a random UID.
+  podSecurityContext:
+    runAsUser: 2000
+    fsGroup: 2000
+  containerSecurityContext: {}
+  ## Empty omits `scheduling.resources` from the CR; the operator then applies
+  ## its defaults (currently 500m/500Mi requests, 4 CPU/8Gi limits).
+  resources: {}
+
+## Bundled PostgreSQL — a plain single-replica StatefulSet, not an operator.
+postgresql:
+  enabled: true
+  image:
+    repository: postgres
+    tag: '15'
+    pullPolicy: IfNotPresent
+  auth:
+    username: mattermost
+    database: mattermost
+    ## Empty generates a 24-char password on first install and then reuses it
+    ## via a `lookup` of the existing Secret on upgrade. Pin it explicitly if
+    ## you ever reinstall against an existing data volume — a regenerated
+    ## password will not match the one already baked into the database.
+    password: ''
+  persistence:
+    enabled: true
+    size: 10Gi
+    accessMode: ReadWriteOnce
+    ## Empty uses the cluster default StorageClass (gp3-csi on cai-prod).
+    storageClass: ''
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: '1'
+      memory: 512Mi
+
+## Used only when postgresql.enabled is false. Must be a secret holding
+## DB_CONNECTION_STRING, DB_CONNECTION_CHECK_URL and
+## MM_SQLSETTINGS_DATASOURCEREPLICAS.
+externalDatabase:
+  secret: ''
+
+## Where uploaded files go.
+fileStore:
+  ## local = RWO PVC mounted by the Mattermost pod; s3 = external object store.
+  type: local
+  local:
+    storageSize: 50Gi
+    accessMode: ReadWriteOnce
+  s3:
+    url: ''
+    bucket: ''
+    accessKey: ''
+    secretKey: ''
+    ## Name of a pre-existing secret with accesskey/secretkey, used instead of
+    ## the two values above.
+    existingSecret: ''
+
+## The CR sets ingress.enabled=false, so this Route is the only way in.
+route:
+  enabled: true
+  ## Empty lets OpenShift generate <name>-<namespace>.apps.<cluster-domain>.
+  host: ''
+  annotations: {}
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+
+## RoleBindings granting the anyuid SCC to the Mattermost and PostgreSQL
+## service accounts, needed because both images run as a fixed UID.
+## Requires cluster-admin to install.
+scc:
+  enabled: true

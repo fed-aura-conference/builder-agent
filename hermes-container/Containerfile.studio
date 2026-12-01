@@ -26,7 +26,15 @@
 #   EKKO_REF       git ref of ekko-studio to build (branch, tag, or commit SHA)
 #   NODE_VERSION   Node.js to install (ekko-studio requires >= 23)
 
-ARG HERMES_IMAGE=quay.io/rlundber/hermes-container:0.19
+# MUST be the agent image built from ./Containerfile. Studio runs its OWN
+# bundled hermes CLI (HERMES_BIN=/opt/hermes/venv/bin/hermes) and version-gates
+# features against it -- so whatever Hermes this base carries is the one Studio
+# reports and checks, NOT the one in the agent container.
+# This previously defaulted to hermes-container:0.19 (the RHRolun fork, Hermes
+# 0.17.0 from June 2026), which is why Studio refused Learning Journey with
+# "Please update Hermes to 0.18.0 or later" while the agent ran a far newer
+# upstream build. Keep this in lockstep with the agent image tag.
+ARG HERMES_IMAGE=quay.io/rlundber/builder-agent:0.0.2
 ARG NODE_VERSION=24.22.1
 ARG EKKO_REPO=https://github.com/EKKOLearnAI/ekko-studio.git
 ARG EKKO_REF=ab2d78005bf6111af913f05031ec3890161c144e
@@ -141,26 +149,36 @@ ENV NODE_ENV=production \
     PATH=/app/.hermes/studio/coding-agent/npm/bin:/opt/node/bin:/opt/hermes/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # The Python agent bridge executes every Hermes Agent chat run, and it locates
-# run_agent.py by probing for a hermes-agent SOURCE CHECKOUT. Hermes is
-# pip-installed in the base image, so run_agent.py sits in site-packages and no
-# probe finds it: the bridge exits 1 and chat fails while /health still says ok.
+# run_agent.py by probing for a hermes-agent SOURCE CHECKOUT. If no probe finds
+# one the bridge exits 1 and chat fails while /health still says ok.
 #
 # Setting HERMES_AGENT_ROOT does NOT fix this. Studio's runtime selection calls
 # clearManagedRuntimeEnvironment(), which deletes HERMES_AGENT_ROOT,
 # HERMES_BIN and HERMES_AGENT_BRIDGE_PYTHON from process.env and re-derives
-# them from the Hermes installation it picked.
+# them from the Hermes installation it picked. So the checkout has to appear at
+# a path Studio already probes: agentRootCandidates() in
+# services/runtime/installation.ts tries <hermes-bin>/../lib/hermes-agent.
 #
-# So expose site-packages at a path Studio already probes —
-# agentRootCandidates() in services/runtime/installation.ts tries
-# <hermes-bin>/../lib/hermes-agent. Globbed rather than hardcoded to python3.12
-# so a base-image Python bump does not silently break chat.
+# Two base layouts have to work here:
+#   upstream (./Containerfile)  -- editable install; the real checkout is at
+#                                  /opt/hermes/src and root modules such as
+#                                  run_agent.py live ONLY there, never in
+#                                  site-packages. Point the symlink at it.
+#   fork (hermes-container:*)   -- wheel install; run_agent.py sits in
+#                                  site-packages. Globbed rather than
+#                                  hardcoded to a python version so a
+#                                  base-image Python bump does not break chat.
 RUN set -eux; \
-    for d in /opt/hermes/venv/lib/python*/site-packages; do \
-      if [ -f "$d/run_agent.py" ]; then \
-        ln -sfn "$d" /opt/hermes/venv/lib/hermes-agent; \
-        break; \
-      fi; \
-    done; \
+    if [ -f /opt/hermes/src/run_agent.py ]; then \
+      ln -sfn /opt/hermes/src /opt/hermes/venv/lib/hermes-agent; \
+    else \
+      for d in /opt/hermes/venv/lib/python*/site-packages; do \
+        if [ -f "$d/run_agent.py" ]; then \
+          ln -sfn "$d" /opt/hermes/venv/lib/hermes-agent; \
+          break; \
+        fi; \
+      done; \
+    fi; \
     test -f /opt/hermes/venv/lib/hermes-agent/run_agent.py
 
 # The base image declares VOLUME /app/.hermes, so anything written there at

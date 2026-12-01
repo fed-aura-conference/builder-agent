@@ -70,6 +70,14 @@ RUN uv python install "${HERMES_PYTHON_VERSION}"
 ARG HERMES_REPO=https://github.com/NousResearch/hermes-agent.git
 ARG HERMES_REF=main
 
+# Release identity. Hermes reads its version ONLY from install-stamp.json
+# (hermes_cli/__init__.py: "reads only the install stamp -- never git"), so a
+# plain git checkout reports __version__ = "0.0.0". That breaks consumers that
+# version-gate: Ekko Studio probes `hermes_cli.__version__` and refuses
+# features with "Please update Hermes to 0.18.0 or later".
+# Keep this matched to the release HERMES_REF descends from.
+ARG HERMES_BASE_VERSION=2026.9.24
+
 # Clone Hermes Agent. git init + fetch (rather than `clone --branch`) so
 # HERMES_REF may be a bare SHA as well as a branch or tag.
 RUN git init /opt/hermes/src \
@@ -79,6 +87,16 @@ RUN git init /opt/hermes/src \
     && git -C /opt/hermes/src rev-parse HEAD > /opt/hermes/src/.hermes-revision
 
 WORKDIR /opt/hermes/src
+
+# Write the install stamp the way scripts/write_install_stamp.py documents for
+# Docker builds. Without it `hermes --version` says "vunknown" and
+# hermes_cli.__version__ is "0.0.0".
+RUN python3 scripts/write_install_stamp.py \
+        --output /opt/hermes/src/install-stamp.json \
+        --commit "$(git -C /opt/hermes/src rev-parse HEAD)" \
+        --base-version "${HERMES_BASE_VERSION}" \
+        --distance 0 \
+        --source ci --distribution docker --update-mechanism external
 
 # Virtual environment on the managed 3.14, never the base image's 3.12.
 RUN uv venv --python "${HERMES_PYTHON_VERSION}" --python-preference only-managed /opt/hermes/venv
@@ -104,8 +122,17 @@ FROM registry.access.redhat.com/ubi9/python-312:latest
 
 # Runtime packages: curl for health checks, tini for PID 1
 USER root
+# libatomic is NOT optional: Hermes' pm provisioner stages its own pinned Node
+# (pm/lock.json -> node 26.12.1, nodejs.org linux-x64) into $HERMES_HOME/tools
+# the first time an MCP server needs it, and that binary links libatomic.so.1,
+# which the UBI9 python base does not ship. Without it every node-backed MCP
+# server (github, and anything else from the catalog) dies at staging with
+#   InstallError: node: staged entry failed verification: ... exited 127:
+#   libatomic.so.1: cannot open shared object file
+# Containerfile.studio builds FROM this image, so it inherits the fix.
 RUN dnf install -y \
     git \
+    libatomic \
     && dnf clean all \
     && curl -Lo /usr/local/bin/tini https://github.com/krallin/tini/releases/download/v0.19.0/tini-amd64 \
     && chmod +x /usr/local/bin/tini

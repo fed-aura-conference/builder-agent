@@ -18,7 +18,7 @@ agent:
   namespace: builder-agent
   image:
     repository: quay.io/rlundber/builder-agent
-    tag: "0.0.1"
+    tag: "0.0.2"
     pullPolicy: Always
 
 ## Model endpoint. base_url is the OpenAI-compatible root — Hermes appends
@@ -34,6 +34,9 @@ llm:
 
 ## Extra model endpoints shown in the model picker
 extraProviders: []
+
+## MCP servers written into config.yaml. Tokens belong in values.local.yaml.
+mcpServers: {}
 
 configSecret:
   name: hermes-config
@@ -83,7 +86,7 @@ studio:
   enabled: true
   image:
     repository: quay.io/rlundber/builder-agent-ekko
-    tag: "0.0.1"
+    tag: "0.0.2"
     pullPolicy: Always
   profile: default
   authToken: ""   # set in values.local.yaml (gitignored)

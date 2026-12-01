@@ -1,0 +1,57 @@
+{{- if .Values.openshiftMcp.enabled }}
+---
+# containers/kubernetes-mcp-server -- "MCP server for Kubernetes and OpenShift".
+# It authenticates as this pod's ServiceAccount via in-cluster config (no
+# kubeconfig, no token to manage), so access is controlled purely by the RBAC
+# below. Its CLI takes only --config/--config-dir, so read_only and toolsets
+# have to come from a TOML file rather than flags.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.agent.name }}-openshift-mcp
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}
+data:
+  config.toml: |
+    # Guardrails are OFF at the operator's request. RBAC is the only boundary
+    # left, and it is cluster-admin -- see values.yaml openshiftMcp.
+    read_only = {{ .Values.openshiftMcp.readOnly }}
+    disable_destructive = {{ .Values.openshiftMcp.disableDestructive }}
+    toolsets = [{{ range $i, $t := .Values.openshiftMcp.toolsets }}{{ if $i }}, {{ end }}{{ $t | quote }}{{ end }}]
+---
+{{- if .Values.openshiftMcp.clusterWide }}
+# Cluster-wide, bound to {{ .Values.openshiftMcp.clusterRole }}.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.agent.name }}-openshift-mcp
+  labels:
+    app: {{ .Values.agent.name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.openshiftMcp.clusterRole }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.agent.name }}
+    namespace: {{ .Values.agent.namespace }}
+{{- else }}
+# Default: read-only, and ONLY this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.agent.name }}-openshift-mcp-view
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.openshiftMcp.clusterRole }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.agent.name }}
+    namespace: {{ .Values.agent.namespace }}
+{{- end }}
+{{- end }}

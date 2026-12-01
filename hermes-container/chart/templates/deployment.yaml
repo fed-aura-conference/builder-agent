@@ -14,6 +14,16 @@ spec:
   template:
     metadata:
       annotations:
+        # Pin the SCC. Without this, SCC admission picks the highest-priority
+        # SCC the ServiceAccount may use -- and openshiftMcp.clusterRole is
+        # cluster-admin, which grants access to ALL of them, so admission chose
+        # `anyuid`. That drops fsGroup and runs the pod as the image's USER
+        # 1001 instead of the namespace-assigned 1000800000, which owns
+        # HERMES_HOME on the PVC at mode 0700 -- the initContainer then dies on
+        # `chmod: changing permissions of '/data/hermes': Operation not
+        # permitted`. Pinning restricted-v2 keeps the UID stable no matter how
+        # broad the RBAC gets. Requires OCP 4.14+ (this cluster is 5.0.1).
+        openshift.io/required-scc: restricted-v2
         # Roll the pod whenever the rendered secrets change. The agent copies
         # .env and config.yaml into HERMES_HOME in its initContainer, so a
         # Secret-only change (a new token, a new home channel) is invisible to
@@ -21,6 +31,9 @@ spec:
         # the change silently does nothing until someone restarts by hand.
         checksum/env: {{ include (print $.Template.BasePath "/secret-env.yaml") . | sha256sum }}
         checksum/config: {{ include (print $.Template.BasePath "/secret-config.yaml") . | sha256sum }}
+        {{- if .Values.openshiftMcp.enabled }}
+        checksum/openshift-mcp: {{ include (print $.Template.BasePath "/openshift-mcp.yaml") . | sha256sum }}
+        {{- end }}
         # studio-deployment.yaml carries the Studio AUTH_TOKEN Secret, injected
         # into the sidecar via secretKeyRef -- also only read at pod start.
         {{- if and .Values.studio .Values.studio.enabled }}
@@ -93,6 +106,13 @@ spec:
               value: {{ $val | quote }}
             {{- end }}
           volumeMounts:
+            {{- if .Values.openshiftMcp.enabled }}
+            # The kubernetes-mcp-server TOML. Must be on THIS container: the
+            # MCP child process is spawned by the gateway, not the init step.
+            - name: openshift-mcp
+              mountPath: /etc/openshift-mcp
+              readOnly: true
+            {{- end }}
             - name: node-shim
               mountPath: /opt/node
             - name: hermes-data
@@ -143,6 +163,15 @@ spec:
                   name: {{ .Values.agent.name }}-studio
                   key: AUTH_TOKEN
           volumeMounts:
+            {{- if .Values.openshiftMcp.enabled }}
+            # Studio's bridge spawns MCP children too, in THIS container, so it
+            # needs the TOML as well -- without it the openshift server dies on
+            # "failed to read config /etc/openshift-mcp/config.toml" even
+            # though the agent container can read it fine.
+            - name: openshift-mcp
+              mountPath: /etc/openshift-mcp
+              readOnly: true
+            {{- end }}
             - name: hermes-data
               mountPath: /app/data
           resources:
@@ -165,6 +194,11 @@ spec:
               drop: ["ALL"]
       {{- end }}
       volumes:
+        {{- if .Values.openshiftMcp.enabled }}
+        - name: openshift-mcp
+          configMap:
+            name: {{ .Values.agent.name }}-openshift-mcp
+        {{- end }}
         - name: node-shim
           emptyDir: {}
         - name: hermes-env

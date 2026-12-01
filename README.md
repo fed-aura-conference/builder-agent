@@ -15,3 +15,6 @@ Shared workspace: `/app/data/hermes/studio/group-chat/default/mx3fyqad58fs2h`
 3. Push to `fed-aura-conference/fictitious-bank-assistant`
 
 > Updated by builder-agent — MCP write verification 2026-12-01.
+
+---
+*Attribution: pushed via PAT `RHRolun`; co-authored by `builder-agent <builder-agent@hermes.local>` — see commit trailer for bot attribution.*

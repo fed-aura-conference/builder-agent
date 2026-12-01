@@ -152,6 +152,49 @@ ENV PATH="/opt/hermes/venv/bin:$PATH" \
     VIRTUAL_ENV=/opt/hermes/venv \
     PYTHONPATH=/opt/hermes/src
 
+# ---------------------------------------------------------------------------
+# Chromium for the browser toolset.
+#
+# Hermes resolves its browser binary in this order (hermes_cli/browser_runtime.py):
+#   browser.executable_path config -> pm's staged chromium -> THIS image's baked
+#   path -> a system chromium (only on targets pm builds none for, e.g. Termux).
+# So a `chromium` on PATH is ignored on linux/amd64, and pm's own staging cannot
+# run here ("pm-runtime: packaged PM runtime is missing" -- that needs the full
+# upstream pm.ensure provisioning chain). We bake the path instead, which is the
+# same hook upstream's own Dockerfile uses:
+#   BAKED_EXECUTABLE_FILE = Path("/etc/hermes/chromium-executable-path")
+#
+# EPEL's chromium is not usable on UBI: it needs libpipewire-0.3.so.0 and
+# libdouble-conversion.so.3 from RHEL repos an unsubscribed UBI cannot reach.
+# Chrome for Testing is self-contained apart from the shared libraries below --
+# nspr is the one that surfaced in the pod ("libnspr4.so: cannot open shared
+# object file"), which the agent cannot install itself with no root.
+#
+# Hermes already launches with --no-sandbox, --disable-dev-shm-usage and
+# --headless=new, so nothing extra is needed in-cluster. Costs ~350 MB.
+#
+# Extract with unzip, NOT python's zipfile: zipfile drops the executable bits,
+# and `chmod -R a+rX` then only restores +x on directories. chrome itself got
+# chmod'd explicitly and looked fine, but chrome_crashpad_handler stayed 0644
+# and every launch died with
+#   FATAL posix_spawn .../chrome_crashpad_handler: Permission denied (13)
+# unzip preserves the stored modes, so a+rX propagates them correctly.
+ARG CHROME_VERSION=158.0.8127.88
+RUN dnf install -y \
+        nspr nss nss-util at-spi2-atk at-spi2-core atk cups-libs libdrm \
+        libxkbcommon mesa-libgbm pango alsa-lib libXcomposite libXdamage \
+        libXfixes libXrandr libxshmfence \
+    && dnf clean all \
+    && curl -fsSL -o /tmp/chrome.zip \
+        "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chrome-linux64.zip" \
+    && unzip -q /tmp/chrome.zip -d /opt \
+    && rm -f /tmp/chrome.zip \
+    && chmod -R a+rX /opt/chrome-linux64 \
+    && chmod a+x /opt/chrome-linux64/chrome \
+    && mkdir -p /etc/hermes \
+    && printf '%s' /opt/chrome-linux64/chrome > /etc/hermes/chromium-executable-path \
+    && /opt/chrome-linux64/chrome --version
+
 # Hermes home directory (where config.yaml, .env, state.db, sessions, etc. live)
 ENV HERMES_HOME=/app/.hermes
 

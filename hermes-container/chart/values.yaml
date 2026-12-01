@@ -18,7 +18,7 @@ agent:
   namespace: builder-agent
   image:
     repository: quay.io/rlundber/builder-agent
-    tag: "0.0.2"
+    tag: "0.0.4"
     pullPolicy: Always
 
 ## Model endpoint. base_url is the OpenAI-compatible root — Hermes appends
@@ -34,6 +34,22 @@ llm:
 
 ## Extra model endpoints shown in the model picker
 extraProviders: []
+
+## Chromium launch flags for the browser toolset.
+##
+## --no-sandbox is REQUIRED in this container. Hermes does not add it on the
+## browser_exec/CDP path (the --no-sandbox occurrences in the source are in the
+## desktop launcher: browser/launcher.py, browser/desktop_profile.py,
+## hermes_cli/main_desktop*.py), so without it Chromium dies at startup with
+## SIGABRT -- crashpad failing on missing /sys/devices/system/cpu/cpu0/cpufreq,
+## which a container does not expose.
+##
+## Set here rather than with `hermes config set` because the initContainer
+## overwrites config.yaml from the chart Secret on every pod start, so a
+## runtime edit lasts only until the next restart.
+browser:
+  chromiumArgs:
+    - "--no-sandbox"
 
 ## MCP servers written into config.yaml. Tokens belong in values.local.yaml;
 ## servers needing no credential (like the OpenShift one) can live here.
@@ -139,7 +155,7 @@ studio:
   enabled: true
   image:
     repository: quay.io/rlundber/builder-agent-ekko
-    tag: "0.0.2"
+    tag: "0.0.4"
     pullPolicy: Always
   profile: default
   authToken: ""   # set in values.local.yaml (gitignored)

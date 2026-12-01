@@ -34,7 +34,7 @@
 # 0.17.0 from June 2026), which is why Studio refused Learning Journey with
 # "Please update Hermes to 0.18.0 or later" while the agent ran a far newer
 # upstream build. Keep this in lockstep with the agent image tag.
-ARG HERMES_IMAGE=quay.io/rlundber/builder-agent:0.0.2
+ARG HERMES_IMAGE=quay.io/rlundber/builder-agent:0.0.4
 ARG NODE_VERSION=24.22.1
 ARG EKKO_REPO=https://github.com/EKKOLearnAI/ekko-studio.git
 ARG EKKO_REF=ab2d78005bf6111af913f05031ec3890161c144e

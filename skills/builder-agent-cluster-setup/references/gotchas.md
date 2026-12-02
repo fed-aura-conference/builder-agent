@@ -1,0 +1,21 @@
+# Gotchas met while building this (each cost real time)
+
+- `oc login` fails with "certificate signed by unknown authority" -> add `--insecure-skip-tls-verify=true` (sandbox CA).
+- Linux `helm` + Windows `oc` wrapper read DIFFERENT kubeconfigs by default -> `export KUBECONFIG=/mnt/c/Users/<you>/.kube/config` and always pass `--kube-context`.
+- Granting the ServiceAccount `cluster-admin` (for the OpenShift MCP server) made SCC admission pick `anyuid`, changing the pod UID and breaking HERMES_HOME ownership -> the chart pins `openshift.io/required-scc: restricted-v2`.
+- HERMES_HOME must be a SUBDIRECTORY the initContainer creates (`/app/data/hermes`), mode 0700: the PVC root is uid 0 and group-writable, and the gateway refuses both (`unsafe_control_path`, `unsafe_control_permissions`).
+- Hermes scrubs MCP child env: declare `KUBERNETES_SERVICE_HOST/PORT` on the openshift MCP server or in-cluster auth fails ("no current-context is set").
+- Hermes resolves `npx`/`node` through its `pm` runtime, which is not provisioned in this image -> use absolute `/usr/bin/npx`.
+- Chromium: Chrome-for-Testing needs `libatomic`+friends, exec bits (extract with `unzip`, not python zipfile), the baked path file `/etc/hermes/chromium-executable-path`, AND `browser.chromium_args: ["--no-sandbox"]` in config (Hermes only adds it on the desktop path).
+- Ekko Studio rewrites the shared `config.yaml` (model provider -> its own proxy on 127.0.0.1:8648, drops `custom_providers`) -> Studio must run as a SIDECAR in the agent pod; a second model endpoint is added in Studio's UI, not the chart.
+- Studio's MCP management page 503s against upstream Hermes (`tools.mcp_tool` removed upstream) -> declare MCP servers in the chart (`mcpServers`), they survive restarts and Studio's rewrite.
+- Secret-only Helm changes do not roll the pod -> the chart has checksum annotations for every secret/configmap it reads at init.
+- `helm upgrade --reuse-values` ignores NEW chart defaults -> always pass `-f values.yaml -f values.local.yaml`.
+- Symlink targets in the initContainer must be RELATIVE: init sees the PVC at `/data`, runtime at `/app/data`.
+- The git push script's `hook_event_name` parsing must not contain a literal `\n` inside `python3 -c "..."`.
+- sqlite backups differ byte-wise every run -> compare `iterdump()` hashes before committing `kanban.db`.
+- Two clusters pushing to agent-skills = conflicts on `.usage.json`/`kanban.db`: scale the old one to 0.
+- Approval popups in Studio chat come from STUDIO's `tools.approvals.enabled` (its own config.json), not Hermes. Setting Hermes `approvals.mode: auto` alone does nothing for them; the chart's `studioSettings` block patches Studio's file at init. Studio deep-merges the file with defaults, so writing only the managed keys is safe.
+- `approvals.mode` accepts ONLY `manual | smart | off` (hermes_cli/approval_mode.py `VALID_APPROVAL_MODES`). `auto` -- which Ekko Studio's Agent Manager displays for this field -- is NOT valid: an unrecognised value is neither "off" nor "smart", so gateway-context guards fall through to a human prompt and `execute_code` keeps asking ("The script can spawn subprocesses or mutate files..."). Use `off` for true auto-approve. The hardline/deny-rule floor still runs first, so catastrophic commands stay blocked.
+- With `mode: off`, also set `approvals.cron_mode`/`single_query_mode`/`unattended_mode` to `approve`: they default to `deny`, which BLOCKS rather than prompts on unattended surfaces (nobody is there to answer).
+- "Always" approval grants are stored in top-level `command_allowlist` (there is no separate decision ledger, hermes_cli/approvals_suggest.py). A rebuilt cluster starts with an empty list and re-prompts for everything, so carry the entries in the chart: `execute_code`, `script execution via -e/-c flag`, `script execution via heredoc`.

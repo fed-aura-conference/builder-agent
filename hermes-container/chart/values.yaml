@@ -80,6 +80,12 @@ browser:
 ## MCP servers written into config.yaml. Tokens belong in values.local.yaml;
 ## servers needing no credential (like the OpenShift one) can live here.
 mcpServers:
+  ## Excalidraw diagrams. HTTP (streamable) MCP, so it takes a `url` rather
+  ## than a command -- served by the in-namespace Deployment this chart
+  ## creates (see excalidrawMcp below and templates/excalidraw-mcp.yaml).
+  excalidraw:
+    url: "http://builder-agent-excalidraw:8080/mcp"
+    enabled: true
   openshift:
     command: /usr/bin/npx
     args: ["-y", "kubernetes-mcp-server@0.1.3", "--config", "/etc/openshift-mcp/config.toml"]
@@ -93,6 +99,22 @@ mcpServers:
       KUBERNETES_SERVICE_HOST: kubernetes.default.svc
       KUBERNETES_SERVICE_PORT: "443"
     enabled: true
+
+## Excalidraw MCP server, deployed in-namespace by this chart.
+## Image is the patched build cai-krew uses (quay.io/rcarrata/excalidraw-mcp-server).
+excalidrawMcp:
+  enabled: true
+  image:
+    repository: quay.io/rcarrata/excalidraw-mcp-server
+    tag: "v5"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
 
 ## OpenShift/Kubernetes MCP server (containers/kubernetes-mcp-server).
 ## Authenticates as this pod's ServiceAccount through in-cluster config, so the

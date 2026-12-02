@@ -1,0 +1,67 @@
+{{- if .Values.excalidrawMcp.enabled }}
+---
+# Excalidraw MCP server (same image cai-krew uses: it is excalidraw/excalidraw-mcp
+# with two patches baked in -- the MCP SDK's Accept-header check disabled, and
+# export_to_excalidraw converting shorthand elements into a full scene so tool
+# callers without the browser widget don't produce blank diagrams).
+#
+# cai-krew fronts it with the Kuadrant MCP Gateway + Keycloak (HTTPRoute,
+# AuthPolicy, MCPServerRegistration supplying the `excalidraw_` tool prefix).
+# There is no MCP Gateway on this cluster, so Hermes talks to the Service
+# directly: in-namespace, no auth hop, nothing exposed by a Route.
+#
+# Transport is native Streamable HTTP. Hermes treats any mcp_servers entry with
+# a `url` as HTTP (tools/mcp/discovery.py defaults transport to "http"), so the
+# server definition needs only the url -- see values.yaml mcpServers.excalidraw.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.agent.name }}-excalidraw
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}-excalidraw
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Values.agent.name }}-excalidraw
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.agent.name }}-excalidraw
+    spec:
+      containers:
+        - name: excalidraw-mcp
+          image: "{{ .Values.excalidrawMcp.image.repository }}:{{ .Values.excalidrawMcp.image.tag }}"
+          imagePullPolicy: {{ .Values.excalidrawMcp.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+          resources:
+            {{- toYaml .Values.excalidrawMcp.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.agent.name }}-excalidraw
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}-excalidraw
+spec:
+  selector:
+    app: {{ .Values.agent.name }}-excalidraw
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  type: ClusterIP
+{{- end }}

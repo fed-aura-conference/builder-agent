@@ -34,6 +34,9 @@ spec:
         {{- if .Values.openshiftMcp.enabled }}
         checksum/openshift-mcp: {{ include (print $.Template.BasePath "/openshift-mcp.yaml") . | sha256sum }}
         {{- end }}
+        {{- if .Values.agentSkills.enabled }}
+        checksum/agent-skills: {{ include (print $.Template.BasePath "/agent-skills-sync.yaml") . | sha256sum }}
+        {{- end }}
         # studio-deployment.yaml carries the Studio AUTH_TOKEN Secret, injected
         # into the sidecar via secretKeyRef -- also only read at pod start.
         {{- if and .Values.studio .Values.studio.enabled }}
@@ -71,12 +74,82 @@ spec:
               cp /soul/SOUL.md /data/hermes/SOUL.md
               # Always overwrite config.yaml from the chart secret (like .env and SOUL.md)
               cp /secrets/config/config.yaml /data/hermes/config.yaml
+              {{- if .Values.agentSkills.enabled }}
+              # ---- learned state lives in git -------------------------------------
+              # Clone (or fast-forward) the agent-skills repo, then make skills/,
+              # memories/ and kanban/attachments symlinks into it. Hermes then
+              # reads/writes the git working tree directly; the push script
+              # (/etc/agent-skills-sync/push.sh, run from shell hooks + sidecar)
+              # commits and pushes. The token goes through a credential helper,
+              # never into the remote URL.
+              export GIT_CONFIG_COUNT=2
+              export GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='!f(){ printf "username=x-access-token\npassword=%s\n" "$AGENT_SKILLS_GIT_TOKEN"; }; f'
+              export GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1=/data/hermes/agent-skills
+              if [ ! -d /data/hermes/agent-skills/.git ]; then
+                git clone -q --branch "$AGENT_SKILLS_BRANCH" "$AGENT_SKILLS_REPO" /data/hermes/agent-skills \
+                  || echo "WARN: agent-skills clone failed; continuing with local state"
+              else
+                git -C /data/hermes/agent-skills pull -q --rebase origin "$AGENT_SKILLS_BRANCH" \
+                  || echo "WARN: agent-skills pull failed; continuing with local state"
+              fi
+              if [ -d /data/hermes/agent-skills/.git ]; then
+                mkdir -p /data/hermes/agent-skills/skills /data/hermes/agent-skills/memories /data/hermes/agent-skills/kanban/attachments /data/hermes/kanban
+                # First boot on an existing PVC: real dirs become symlinks. Keep a
+                # one-time backup rather than deleting; the repo already holds the
+                # same content (it was exported from this PVC).
+                # RELATIVE link targets: this init step sees the PVC at /data but the
+                # runtime containers see it at /app/data, so an absolute target would
+                # dangle for the processes that actually use it.
+                for pair in "skills:agent-skills/skills" "memories:agent-skills/memories" "kanban/attachments:../agent-skills/kanban/attachments"; do
+                  src="/data/hermes/${pair%%:*}"; rel="${pair##*:}"; dst="/data/hermes/${pair%%:*}/../$rel"
+                  if [ -e "$src" ] && [ ! -L "$src" ]; then
+                    # merge anything the repo does not have yet (e.g. bundled skills seeded locally)
+                    cp -an "$src/." "$dst/" 2>/dev/null || true
+                    mv "$src" "$src.pre-git-sync.$(date +%s)"
+                  fi
+                  [ -L "$src" ] || ln -s "$rel" "$src"
+                done
+                ls -l /data/hermes/skills /data/hermes/memories /data/hermes/kanban/attachments
+              fi
+              {{- end }}
+              {{- if and .Values.studio .Values.studio.enabled .Values.studioSettings.enabled }}
+              # ---- Ekko Studio settings (its own config.json, not Hermes') ---------
+              # Create or patch ONLY the keys we manage; Studio fills everything else
+              # from its defaults and keeps the file otherwise untouched.
+              mkdir -p /data/hermes/studio/.ekko/config
+              python3 - <<'PY'
+              import json, os, pathlib
+              f = pathlib.Path("/data/hermes/studio/.ekko/config/config.json")
+              cfg = {}
+              if f.exists():
+                  try: cfg = json.loads(f.read_text(encoding="utf-8")) or {}
+                  except Exception as e: print("WARN: studio config.json unreadable, rewriting managed keys only:", e)
+              cfg.setdefault("schemaVersion", 15)
+              tools = cfg.setdefault("tools", {})
+              tools.setdefault("approvals", {})["enabled"] = {{ .Values.studioSettings.approvalsEnabled | ternary "True" "False" }}
+              tools.setdefault("codeExec", {})["maxToolCalls"] = {{ .Values.studioSettings.codeExecMaxToolCalls }}
+              tmp = f.with_suffix(".json.tmp"); tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8"); os.replace(tmp, f)
+              print("studio settings:", json.dumps({"approvals.enabled": tools["approvals"]["enabled"], "codeExec.maxToolCalls": tools["codeExec"]["maxToolCalls"]}))
+              PY
+              {{- end }}
               # Ekko Studio writes its MCP servers into the SHARED config.yaml with
               # `command: /opt/node/bin/node` -- correct inside the Studio image,
               # absent from this one (node is at /usr/bin/node). Without this shim
               # the agent parks every ekko-studio-* MCP server with
               # FileNotFoundError: /opt/node/bin/node.
               mkdir -p /opt/node-shim/bin && ln -sf /usr/bin/node /opt/node-shim/bin/node
+          {{- if .Values.agentSkills.enabled }}
+          env:
+            - name: AGENT_SKILLS_REPO
+              value: {{ .Values.agentSkills.repo | quote }}
+            - name: AGENT_SKILLS_BRANCH
+              value: {{ .Values.agentSkills.branch | quote }}
+            - name: AGENT_SKILLS_GIT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.agent.name }}-agent-skills-git
+                  key: AGENT_SKILLS_GIT_TOKEN
+          {{- end }}
           volumeMounts:
             - name: node-shim
               mountPath: /opt/node-shim
@@ -105,7 +178,13 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            {{- include "builderAgent.agentSkillsEnv" . | nindent 12 }}
           volumeMounts:
+            {{- if .Values.agentSkills.enabled }}
+            - name: agent-skills-sync
+              mountPath: /etc/agent-skills-sync
+              readOnly: true
+            {{- end }}
             {{- if .Values.openshiftMcp.enabled }}
             # The kubernetes-mcp-server TOML. Must be on THIS container: the
             # MCP child process is spawned by the gateway, not the init step.
@@ -162,7 +241,13 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.agent.name }}-studio
                   key: AUTH_TOKEN
+            {{- include "builderAgent.agentSkillsEnv" . | nindent 12 }}
           volumeMounts:
+            {{- if .Values.agentSkills.enabled }}
+            - name: agent-skills-sync
+              mountPath: /etc/agent-skills-sync
+              readOnly: true
+            {{- end }}
             {{- if .Values.openshiftMcp.enabled }}
             # Studio's bridge spawns MCP children too, in THIS container, so it
             # needs the TOML as well -- without it the openshift server dies on
@@ -193,7 +278,43 @@ spec:
             capabilities:
               drop: ["ALL"]
       {{- end }}
+      {{- if .Values.agentSkills.enabled }}
+        # Safety net: pushes whatever the hooks missed, every syncIntervalSeconds.
+        - name: agent-skills-sync
+          image: {{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag }}
+          imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                HOOK_EVENT=sidecar /etc/agent-skills-sync/push.sh </dev/null
+                sleep {{ .Values.agentSkills.syncIntervalSeconds }}
+              done
+          env:
+            - name: HERMES_HOME
+              value: {{ index .Values.env "HERMES_HOME" | default "/app/data/hermes" | quote }}
+            {{- include "builderAgent.agentSkillsEnv" . | nindent 12 }}
+          volumeMounts:
+            - name: agent-skills-sync
+              mountPath: /etc/agent-skills-sync
+              readOnly: true
+            - name: hermes-data
+              mountPath: /app/data
+          resources:
+            requests: { cpu: "20m", memory: "64Mi" }
+            limits:   { cpu: "200m", memory: "256Mi" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      {{- end }}
       volumes:
+        {{- if .Values.agentSkills.enabled }}
+        - name: agent-skills-sync
+          configMap:
+            name: {{ .Values.agent.name }}-agent-skills-sync
+            defaultMode: 0755
+        {{- end }}
         {{- if .Values.openshiftMcp.enabled }}
         - name: openshift-mcp
           configMap:

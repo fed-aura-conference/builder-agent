@@ -46,20 +46,82 @@ extraProviders: []
 ## They are kept so the chart reproduces the cluster exactly, with the
 ## recognized equivalents set alongside so the intent actually applies.
 extraConfig:
-  ## Recognized. approvals.mode takes always | auto | smart (default: smart);
-  ## `auto` is the no-prompt mode, which is what "approvals disabled" means.
+  ## approvals.mode: the ONLY valid values are manual | smart | off
+  ## (hermes_cli/approval_mode.py VALID_APPROVAL_MODES). "auto" -- which Ekko
+  ## Studio's Agent Manager shows for this field -- is NOT one of them: an
+  ## unrecognised value is neither "off" nor "smart", so every gateway-context
+  ## guard falls through to a human prompt (tools/approval.py
+  ## check_execute_code_guard: `if _yolo_active() or approval_mode == "off"`).
+  ## That is why execute_code kept asking despite "Tool Enforcement: Auto".
+  ## `off` is the real auto-approve. The hardline/deny-rule floor still runs
+  ## first everywhere, so catastrophic commands stay blocked.
   approvals:
-    mode: auto
+    mode: "off"
+    ## Unattended surfaces default to deny, which BLOCKS instead of prompting
+    ## (nobody is there to answer). With mode=off we want them to run.
+    cron_mode: approve
+    single_query_mode: approve
+    unattended_mode: approve
   ## Recognized (hermes_cli/config_defaults.py, default null). Closest knob to
   ## a tool-call ceiling -- the agent loop's turn budget.
   agent:
     max_turns: 500
+  ## "Always" approval grants land here (hermes_cli/approvals_suggest.py: there
+  ## is no separate decision ledger). These three were accumulated by clicking
+  ## Always on cluster 1; carried so a rebuilt cluster starts where that one
+  ## ended, and as a belt-and-braces if mode is ever moved off "off".
+  command_allowlist:
+    - execute_code
+    - script execution via -e/-c flag
+    - script execution via heredoc
+
   ## Inert, retained for parity with what was set on the cluster.
   tools:
     codeExec:
       maxToolCalls: 500
     approvals:
       enabled: false
+  ## Shell hooks (hermes_cli.plugins.VALID_HOOKS) that push learned state to
+  ## git -- see agentSkills above. Hermes pipes a JSON payload on stdin and
+  ## runs the command with shlex.split, shell=False, so it must be an
+  ## executable path. hooks_auto_accept is required: gateway/non-interactive
+  ## runs otherwise skip unapproved hooks silently.
+  hooks:
+    on_skill_lifecycle:
+      - command: /etc/agent-skills-sync/push.sh
+        timeout: 120
+    post_curator_run:
+      - command: /etc/agent-skills-sync/push.sh
+        timeout: 120
+    on_session_end:
+      - command: /etc/agent-skills-sync/push.sh
+        timeout: 120
+  hooks_auto_accept: true
+
+## Learned state in git: skills, memories, kanban attachments.
+##
+## The initContainer clones this repo to $HERMES_HOME/agent-skills and turns
+## $HERMES_HOME/skills, memories and kanban/attachments into symlinks into it,
+## so Hermes reads and writes the git working tree directly -- no copy step,
+## no drift. Pushes happen from Hermes shell hooks (extraConfig.hooks below:
+## on_skill_lifecycle, post_curator_run, on_session_end) plus a sidecar that
+## retries every syncIntervalSeconds as a safety net. kanban.db and Studio's
+## config.json are snapshotted into the repo on each push rather than linked
+## (live files owned by other processes).
+##
+## Journey (Studio "Learning Journey", `hermes journey`) is DERIVED from
+## skills/.usage.json + skill dirs + memories/, so carrying those carries it.
+##
+## Pristine bundled skills are .gitignored in the repo (generated from
+## skills/.bundled_manifest); Hermes re-seeds them on every boot anyway.
+agentSkills:
+  enabled: true
+  repo: "https://github.com/fed-aura-conference/agent-skills.git"
+  branch: main
+  gitToken: ""              # set in values.local.yaml (gitignored)
+  gitName: builder-agent
+  gitEmail: builder-agent@users.noreply.github.com
+  syncIntervalSeconds: 300
 
 ## Chromium launch flags for the browser toolset.
 ##
@@ -197,6 +259,23 @@ resources:
   limits:
     cpu: "2"
     memory: "4Gi"
+
+## Ekko Studio's OWN settings file ($HERMES_HOME/studio/.ekko/config/config.json).
+##
+## Studio has an approval gate separate from Hermes' approvals.mode: with
+## tools.approvals.enabled=true it pops a confirmation for every tool type that
+## is not yet in permanentAllow -- the "accept this execution?" prompts. Hermes'
+## approvals.mode=auto (extraConfig) does not touch it.
+##
+## Studio deep-merges this file with its defaults on load (ensureDefaults), so
+## the initContainer only writes/patches the keys below and leaves the rest to
+## Studio. No file watcher: a change rolls the pod via the config checksum.
+## This is also where the original "tools.codeExec.maxToolCalls: 500" baseline
+## actually belongs (it is a Studio key, not a Hermes one).
+studioSettings:
+  enabled: true
+  approvalsEnabled: false        # false = no execution prompts in Studio
+  codeExecMaxToolCalls: 500      # Studio's own per-run code-exec cap (default 50)
 
 ## Ekko Studio — second pod on the same PVC as the agent
 studio:

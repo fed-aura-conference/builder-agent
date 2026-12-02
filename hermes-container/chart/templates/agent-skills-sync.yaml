@@ -1,0 +1,33 @@
+{{- if .Values.agentSkills.enabled }}
+---
+# Learned state (skills, memories, kanban attachments) lives in a git clone of
+# the agent-skills repo on the PVC; $HERMES_HOME/skills etc. are symlinks into
+# it (deployment.yaml initContainer). This file provides the two things the
+# push path needs: the token and the script.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.agent.name }}-agent-skills-git
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}
+type: Opaque
+stringData:
+  # Fine-grained PAT (Contents: read/write on the agent-skills repo) or a
+  # GitHub App token. Fed to git through a credential helper in the script --
+  # never written into the remote URL, never logged.
+  AGENT_SKILLS_GIT_TOKEN: {{ .Values.agentSkills.gitToken | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.agent.name }}-agent-skills-sync
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}
+data:
+  # Canonical copy is chart/files/agent-skills-sync.sh (mirrored into the repo
+  # at sync/push.sh for reference). Mounted 0755 at /etc/agent-skills-sync/.
+  push.sh: |
+{{ .Files.Get "files/agent-skills-sync.sh" | indent 4 }}
+{{- end }}

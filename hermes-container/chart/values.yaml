@@ -35,6 +35,32 @@ llm:
 ## Extra model endpoints shown in the model picker
 extraProviders: []
 
+## Extra Hermes config merged verbatim into config.yaml.
+##
+## Baseline set on the cluster by hand. NOTE: Hermes reports BOTH of the
+## camelCase keys as unrecognized, i.e. they are no-ops:
+##   $ hermes config get tools.codeExec.maxToolCalls
+##   500 ⚠ 'tools.codeExec.maxToolCalls' is not a recognized config key
+##   $ hermes config get tools.approvals.enabled
+##   false ⚠ 'tools.approvals.enabled' is not a recognized config key
+## They are kept so the chart reproduces the cluster exactly, with the
+## recognized equivalents set alongside so the intent actually applies.
+extraConfig:
+  ## Recognized. approvals.mode takes always | auto | smart (default: smart);
+  ## `auto` is the no-prompt mode, which is what "approvals disabled" means.
+  approvals:
+    mode: auto
+  ## Recognized (hermes_cli/config_defaults.py, default null). Closest knob to
+  ## a tool-call ceiling -- the agent loop's turn budget.
+  agent:
+    max_turns: 500
+  ## Inert, retained for parity with what was set on the cluster.
+  tools:
+    codeExec:
+      maxToolCalls: 500
+    approvals:
+      enabled: false
+
 ## Chromium launch flags for the browser toolset.
 ##
 ## --no-sandbox is REQUIRED in this container. Hermes does not add it on the

@@ -336,8 +336,17 @@ spec:
             # The agent container owns `hermes gateway run` for this HERMES_HOME.
             - name: HERMES_WEB_UI_DISABLE_GATEWAY_AUTOSTART
               value: "1"
+            # UDP broadcast discovery is pointless in a cluster: the phone is
+            # not on the pod network. Pairing is done with the advertised URL
+            # below instead.
             - name: HERMES_LAN_DISCOVERY_ENABLED
               value: "false"
+            {{- with .Values.studio.app }}
+            - name: HERMES_APP_ENTITLEMENT_REQUIRED
+              value: {{ .entitlementRequired | quote }}
+            - name: HERMES_LAN_ADVERTISE_URL
+              value: {{ .advertiseUrl | default (printf "https://%s" $.Values.studio.routeHost) | quote }}
+            {{- end }}
             - name: PROFILE
               value: {{ .Values.studio.profile | default "default" | quote }}
             - name: WORKSPACE_BASE

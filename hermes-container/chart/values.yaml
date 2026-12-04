@@ -348,6 +348,25 @@ studio:
   # (oc get ingresses.config/cluster -o jsonpath='{.spec.domain}')
   # Left empty, OpenShift generates a hostname for the Route.
   routeHost: ""
+  ## Pairing the Ekko phone app ("Device Interconnection").
+  ##
+  ## entitlementRequired maps to HERMES_APP_ENTITLEMENT_REQUIRED, which the
+  ## server DEFAULTS TO TRUE when unset (dist/server/index.js `$Kr`: anything
+  ## other than 0/false/no/off counts as true). With it on, the app-relay
+  ## namespace demands a cloud entitlement token issued by api.ekkostudio.xyz
+  ## and bound to this machine id; a self-hosted Studio has none, so pairing
+  ## fails with app_entitlement_required / app_entitlement_account_mismatch,
+  ## which the phone shows as "The current account can't be used -- go to
+  ## Device Interconnection to check the reason". Set false to pair with a local
+  ## Studio account (username/password or an authorization code) instead.
+  ##
+  ## advertiseUrl maps to HERMES_LAN_ADVERTISE_URL. Without it Studio advertises
+  ## the address of its own network interface -- inside a pod that is the pod IP
+  ## (e.g. http://10.128.2.77:8648), which no phone can reach. Empty means "use
+  ## https://<routeHost>", which is the address that actually works here.
+  app:
+    entitlementRequired: false
+    advertiseUrl: ""
   resources:
     requests:
       cpu: "500m"

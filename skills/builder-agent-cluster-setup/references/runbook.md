@@ -100,6 +100,18 @@ oc exec ... -c ekko-studio -- sh -c 'codex --version; codex mcp list'
 # codex-cli 0.174.0 ; github + openshift (stdio) and excalidraw (http), all "enabled"
 ```
 
+## 4e. Claude Code coding agent (the one that can use MCP)
+Add it in the UI the same way as Codex (runbook 4d); the chart already writes
+`/app/.claude/mcp.json` from the shared `mcpServers` block and keeps
+`/app/.claude` on the PVC. Verify without spending a model call:
+```bash
+oc exec ... -c ekko-studio -- sh -c 'export HOME=/tmp/h; mkdir -p $HOME; cd $HOME
+  python3 -c "import json,subprocess;[subprocess.run([\"claude\",\"mcp\",\"add-json\",\"--scope\",\"user\",n,json.dumps(c)]) for n,c in json.load(open(\"/app/.claude/mcp.json\"))[\"mcpServers\"].items()]"
+  claude mcp list'
+# excalidraw / github / openshift -> all "✔ Connected"
+```
+Prefer Claude over Codex for anything MCP-dependent on this endpoint (gotchas).
+
 ## 5. Verification — see verification.md
 
 ## 6. Decommission the old cluster's writer

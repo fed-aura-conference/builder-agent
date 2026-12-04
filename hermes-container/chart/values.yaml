@@ -248,8 +248,14 @@ soul: |
 
   If you find repetable tasks, make sure to create tests for them as well as skills that can be reused.
 
+## A PVC can only GROW: if the volume is expanded out of band (`oc patch pvc`),
+## this value must be raised to match or every later `helm upgrade` fails with
+## "spec.resources.requests.storage: Forbidden: field can not be less than
+## status.capacity" -- and nothing else in the release gets applied either.
+## Was 10Gi; expanded to 30Gi on 2026-12-04 (the Codex CLI alone is ~400MB and
+## the volume was at 78%).
 persistence:
-  size: 10Gi
+  size: 30Gi
   storageClassName: ""   # gp3-csi is the cluster default
 
 resources:
@@ -300,6 +306,14 @@ codingAgents:
   ## The GLOBAL codex config dir Studio reads -- must stay $HOME/.codex.
   codexHome: /app/.codex
   codexHomeSubPath: hermes/codex
+  ## Claude Code reads its MCP servers from ~/.claude/mcp.json (`sfr` in
+  ## dist/server/index.js) and Studio merges that file with its own managed
+  ## servers into each run's --mcp-config. Unlike Codex, Claude Code exposes MCP
+  ## tools as ordinary function tools -- no native `tool_search` tool type -- so
+  ## they survive the chat-completions endpoint this cluster uses. Same PVC
+  ## treatment as codexHome, for the same reason.
+  claudeHome: /app/.claude
+  claudeHomeSubPath: hermes/claude
   ## Where Containerfile.studio's NPM_CONFIG_PREFIX points (minus /npm).
   installDir: /app/.hermes/studio/coding-agent
   installSubPath: hermes/studio/coding-agent

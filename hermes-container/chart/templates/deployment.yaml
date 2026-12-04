@@ -183,6 +183,42 @@ spec:
               TARGET.write_text(re.sub(r"\n{3,}", "\n\n", out), encoding="utf-8")
               print("codex global config:", sorted(ours), "| preserved:", [k for k in kept if k not in ours])
               PY
+              # ---- the same servers for Claude Code ------------------------------
+              # Its global MCP file is ~/.claude/mcp.json ({"mcpServers": {...}});
+              # Studio merges it with its managed servers into each run's
+              # --mcp-config. Merge here too: names from mcpServers are ours,
+              # anything else in the file is left alone.
+              mkdir -p /data/{{ .Values.codingAgents.claudeHomeSubPath }}
+              python3 - <<'PY'
+              import json, pathlib, yaml
+
+              TARGET = pathlib.Path("/data/{{ .Values.codingAgents.claudeHomeSubPath }}/mcp.json")
+              servers = (yaml.safe_load(pathlib.Path("/secrets/config/config.yaml").read_text()) or {}).get("mcp_servers") or {}
+
+              ours = {}
+              for name, cfg in sorted(servers.items()):
+                  if not isinstance(cfg, dict) or cfg.get("enabled") is False:
+                      continue
+                  if cfg.get("url"):
+                      ours[name] = {"type": "http", "url": cfg["url"]}
+                  elif cfg.get("command"):
+                      e = {"command": cfg["command"], "args": [str(a) for a in (cfg.get("args") or [])]}
+                      if cfg.get("env"):
+                          e["env"] = {k: str(x) for k, x in cfg["env"].items()}
+                      ours[name] = e
+
+              doc = {}
+              if TARGET.exists():
+                  try:
+                      doc = json.loads(TARGET.read_text(encoding="utf-8")) or {}
+                  except ValueError:
+                      doc = {}
+              existing = doc.get("mcpServers") if isinstance(doc.get("mcpServers"), dict) else {}
+              kept = {k: v for k, v in existing.items() if k not in ours}
+              doc["mcpServers"] = {**ours, **kept}
+              TARGET.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+              print("claude mcpServers written:", sorted(ours), "| preserved:", sorted(kept))
+              PY
               {{- end }}
               {{- if and .Values.studio .Values.studio.enabled .Values.studioSettings.enabled }}
               # ---- Ekko Studio settings (its own config.json, not Hermes') ---------
@@ -351,6 +387,10 @@ spec:
             - name: hermes-data
               mountPath: {{ .Values.codingAgents.codexHome }}
               subPath: {{ .Values.codingAgents.codexHomeSubPath }}
+            # ...and the same for Claude Code's global config dir.
+            - name: hermes-data
+              mountPath: {{ .Values.codingAgents.claudeHome }}
+              subPath: {{ .Values.codingAgents.claudeHomeSubPath }}
             {{- end }}
           resources:
             {{- toYaml .Values.studio.resources | nindent 12 }}

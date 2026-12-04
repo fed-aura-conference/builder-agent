@@ -81,6 +81,25 @@ hermes config get approvals.mode            # off
 python3 -c 'import sys;sys.path.insert(0,"/opt/hermes/src");from tools.approval import check_execute_code_guard;print(check_execute_code_guard("print(1)","local"))'   # {'approved': True}
 ```
 
+## 4d. Codex coding agent in Ekko Studio
+The chart carries the plumbing (`codingAgents` in `values.yaml`): the Codex
+install dir is backed by a PVC subPath so it survives restarts, `CODEX_HOME`
+points at `/app/data/hermes/codex`, and the initContainer renders the chart's
+`mcpServers` block into `$CODEX_HOME/config.toml` so Codex gets the same MCP
+servers as Hermes.
+
+The agent ITSELF is added in the UI (Studio runtime state, see gotchas):
+Studio -> room -> add agent -> `codex`, mode `scoped`, provider `openai-api`,
+the same model as the hermes agent, apiMode `codex_responses`,
+reasoningEffort `high`. First add downloads the CLI (~400MB) into the install
+dir; because that dir is now the PVC, the download happens once per cluster.
+
+Verify:
+```bash
+oc exec ... -c ekko-studio -- sh -c 'codex --version; codex mcp list'
+# codex-cli 0.174.0 ; github + openshift (stdio) and excalidraw (http), all "enabled"
+```
+
 ## 5. Verification — see verification.md
 
 ## 6. Decommission the old cluster's writer

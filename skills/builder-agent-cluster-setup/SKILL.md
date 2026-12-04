@@ -37,7 +37,12 @@ Sources of truth:
    Console -> Integrations -> Bot Accounts -> add `builder-agent` (role Member); add it to the
    team and `/invite @builder-agent` in channels; put token + channel id in
    `values.local.yaml`; `helm upgrade`. Hooks/checksums roll the pod automatically.
-7. **Verify** (references/verification.md): journey node count, MCP tool counts
+7. **Codex coding agent** (manual, UI — runbook 4d): the chart already persists the
+   Codex install on the PVC, sets `CODEX_HOME`, and renders the `mcpServers` block
+   into `$CODEX_HOME/config.toml` so Codex gets the same MCPs as Hermes. Which
+   coding agents exist in a room is Studio runtime state, so add `codex` in the UI
+   (provider `openai-api`, apiMode `codex_responses`, same model as the hermes agent).
+8. **Verify** (references/verification.md): journey node count, MCP tool counts
    (excalidraw 7 / github 26 / openshift 79), `chromium_executable()`, Mattermost svc
    ping, sync log, and the parity diff against the reference cluster.
 

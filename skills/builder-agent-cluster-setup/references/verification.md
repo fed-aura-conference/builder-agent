@@ -25,3 +25,14 @@ helm get values --all builder-agent -n builder-agent --kube-context $NEW > c2.ya
 diff c1.yaml c2.yaml        # ONLY routeHost, mattermostToken, mattermostHomeChannel may differ
 helm get manifest ... | grep -vE "sandbox<old>|sandbox<new>|MATTERMOST_TOKEN|MATTERMOST_HOME_CHANNEL|checksum/"  # diff -> identical
 ```
+
+## Codex coding agent
+```bash
+oc exec -n builder-agent $POD -c ekko-studio -- sh -c 'echo $CODEX_HOME; command -v codex; codex --version; codex mcp list'
+```
+Expect `CODEX_HOME=/app/data/hermes/codex`, the binary under
+`/app/.hermes/studio/coding-agent/npm/bin/codex` (that path is a PVC subPath
+mount), and the same three MCP servers Hermes has — `github`, `openshift`,
+`excalidraw` — all `enabled`. Studio's own `ekko-studio-*` servers are added
+per run and are expected on top of these.
+

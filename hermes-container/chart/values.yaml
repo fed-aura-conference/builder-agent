@@ -260,6 +260,41 @@ resources:
     cpu: "2"
     memory: "4Gi"
 
+## Coding agents inside Ekko Studio (Codex, and any other CLI agent added from
+## its Agent Manager).
+##
+## Two things the image gets wrong for a Kubernetes pod, both fixed here:
+##  1. Containerfile.studio sets NPM_CONFIG_PREFIX=/app/.hermes/studio/coding-agent/npm
+##     -- /app/.hermes is the EPHEMERAL overlay (only /app/data is the PVC), so a
+##     Codex install made from the UI disappears on every pod restart. Pointed at
+##     the PVC instead.
+##  2. CODEX_HOME is unset, so Codex defaults to ~/.codex (also ephemeral) and has
+##     nowhere durable to keep its MCP config.
+##
+## Studio generates a PER-RUN config.toml under
+## studio/providers/users/<id>/coding-agent/.../runs/<run>/config.toml, seeding it
+## from $CODEX_HOME/config.toml and then merging its own ekko-studio-* servers.
+## It only removes mcp_servers entries carrying HERMES_WEB_UI_MANAGED_MCP="1",
+## so entries we write here survive. That is how Codex gets the same MCP servers
+## as Hermes: the initContainer converts the mcp_servers block of the Hermes
+## config into TOML at $CODEX_HOME/config.toml -- one source of truth
+## (mcpServers above), two consumers.
+##
+## The install itself is kept where the IMAGE puts it (installDir) and backed by
+## a subPath of the PVC instead of being relocated: Studio writes a
+## codex-wrapper.sh that hardcodes the absolute install path, so pointing
+## NPM_CONFIG_PREFIX somewhere else leaves a wrapper that execs a path which no
+## longer exists ("Cannot find module .../@openai/codex/bin/codex.js"). Mounting
+## the PVC over the image's path keeps every generated wrapper valid AND makes
+## the ~400MB install survive restarts.
+codingAgents:
+  enabled: true
+  codexHome: /app/data/hermes/codex
+  ## Where Containerfile.studio's NPM_CONFIG_PREFIX points (minus /npm).
+  installDir: /app/.hermes/studio/coding-agent
+  ## Path within the PVC that is mounted there.
+  installSubPath: hermes/studio/coding-agent
+
 ## Ekko Studio's OWN settings file ($HERMES_HOME/studio/.ekko/config/config.json).
 ##
 ## Studio has an approval gate separate from Hermes' approvals.mode: with

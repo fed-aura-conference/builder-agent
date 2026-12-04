@@ -114,40 +114,74 @@ spec:
               {{- end }}
               {{- if .Values.codingAgents.enabled }}
               # ---- MCP servers for Studio's coding agents (Codex) ------------------
-              # Same servers Hermes uses, converted from the chart's mcp_servers block
-              # into Codex's TOML. Written to $CODEX_HOME/config.toml, which Studio
-              # seeds each per-run config.toml from; its own ekko-studio-* entries are
-              # merged in at run time and ours are left alone (it only prunes entries
-              # tagged HERMES_WEB_UI_MANAGED_MCP=1).
-              mkdir -p {{ .Values.codingAgents.codexHome | replace "/app/data" "/data" }}
+              # Give Codex the same servers Hermes has, from the same source: the
+              # chart's mcp_servers block, rendered into Codex's TOML.
+              #
+              # The target is the GLOBAL codex config, $HOME/.codex/config.toml --
+              # NOT $CODEX_HOME/config.toml. Studio's coding-agent config registry
+              # hardcodes `~/.codex/config.toml`; that file is what Agent Manager's
+              # MCP list for Codex reads and what gets merged into every per-run
+              # config.toml. (A config under $CODEX_HOME is read only by the codex
+              # CLI run by hand -- it shows in `codex mcp list` and nowhere else.)
+              # /app/.codex is a PVC subPath mount, which is why we can write it
+              # from here, at /data/<subPath>.
+              #
+              # Merge, do not clobber: the same file is writable from Studio's UI
+              # (POST /api/coding-agents/codex/mcp/servers). Servers named in
+              # mcpServers are the chart's to own; every other block is preserved.
+              mkdir -p /data/{{ .Values.codingAgents.codexHomeSubPath }}
               python3 - <<'PY'
-              import json, pathlib, yaml
-              src = yaml.safe_load(pathlib.Path("/secrets/config/config.yaml").read_text()) or {}
-              servers = src.get("mcp_servers") or {}
-              out, names = [], []
-              for name, cfg in sorted(servers.items()):
-                  if not isinstance(cfg, dict) or cfg.get("enabled") is False:
-                      continue
-                  lines = [f"[mcp_servers.{name}]"]
-                  if cfg.get("url"):                      # streamable HTTP (codex: --url)
-                      lines.append(f"url = {json.dumps(cfg['url'])}")
-                  elif cfg.get("command"):                # stdio
-                      lines.append(f"command = {json.dumps(cfg['command'])}")
+              import json, pathlib, re, yaml
+
+              TARGET = pathlib.Path("/data/{{ .Values.codingAgents.codexHomeSubPath }}/config.toml")
+              servers = (yaml.safe_load(pathlib.Path("/secrets/config/config.yaml").read_text()) or {}).get("mcp_servers") or {}
+
+              def render(name, cfg):
+                  lines = ["[mcp_servers.%s]" % name]
+                  if cfg.get("url"):                       # streamable HTTP
+                      lines.append("url = %s" % json.dumps(cfg["url"]))
+                  elif cfg.get("command"):                 # stdio
+                      lines.append("command = %s" % json.dumps(cfg["command"]))
                       if cfg.get("args"):
-                          lines.append("args = [" + ", ".join(json.dumps(str(a)) for a in cfg["args"]) + "]")
-                      env = cfg.get("env") or {}
-                      if env:
-                          lines.append("env = { " + ", ".join(f"{k} = {json.dumps(str(x))}" for k, x in env.items()) + " }")
+                          lines.append("args = [%s]" % ", ".join(json.dumps(str(a)) for a in cfg["args"]))
+                      if cfg.get("env"):
+                          lines.append("env = { %s }" % ", ".join(
+                              "%s = %s" % (k, json.dumps(str(x))) for k, x in cfg["env"].items()))
                       lines.append("startup_timeout_sec = 120")
                   else:
+                      return None
+                  return "\n".join(lines)
+
+              ours = {n: b for n, b in ((n, render(n, c)) for n, c in sorted(servers.items())
+                                        if isinstance(c, dict) and c.get("enabled") is not False) if b}
+
+              # Split the existing file into non-mcp_servers text and per-name blocks,
+              # the same way Studio's own parser does (a [mcp_servers.x.sub] table
+              # continues block x; any other [section] ends mcp mode).
+              head, kept, cur = [], {}, None
+              for line in (TARGET.read_text(encoding="utf-8").splitlines() if TARGET.exists() else []):
+                  m = re.match(r"\s*\[mcp_servers\.([^\].]+)(\.[^\]]+)?\]\s*$", line)
+                  if m:
+                      cur = m.group(1)
+                      kept.setdefault(cur, []).append(line)
                       continue
-                  out.append("\n".join(lines)); names.append(name)
-              header = ("# Generated by the builder-agent Helm chart from the Hermes mcp_servers\n"
-                        "# block -- do not hand-edit. Studio merges its own ekko-studio-* servers\n"
-                        "# into each per-run config.toml and preserves these.\n")
-              f = pathlib.Path("{{ .Values.codingAgents.codexHome | replace "/app/data" "/data" }}/config.toml")
-              f.write_text(header + "\n" + "\n\n".join(out) + "\n", encoding="utf-8")
-              print("codex mcp_servers written:", names)
+                  if re.match(r"\s*\[", line):
+                      cur = None
+                  (kept[cur] if cur else head).append(line)
+              foreign = [("\n".join(v)).strip() for k, v in kept.items() if k not in ours]
+
+              out = "\n".join([
+                  "# mcp_servers blocks for the servers named in the builder-agent chart's",
+                  "# mcpServers values are GENERATED -- edit them there, not here. Other",
+                  "# servers (e.g. added from Studio's Agent Manager) are preserved.",
+                  "",
+                  ("\n".join(head)).strip(),
+                  "",
+                  "\n\n".join(list(ours.values()) + [b for b in foreign if b]),
+                  "",
+              ])
+              TARGET.write_text(re.sub(r"\n{3,}", "\n\n", out), encoding="utf-8")
+              print("codex global config:", sorted(ours), "| preserved:", [k for k in kept if k not in ours])
               PY
               {{- end }}
               {{- if and .Values.studio .Values.studio.enabled .Values.studioSettings.enabled }}
@@ -311,6 +345,12 @@ spec:
             - name: hermes-data
               mountPath: {{ .Values.codingAgents.installDir }}
               subPath: {{ .Values.codingAgents.installSubPath }}
+            # ...and the global codex config dir Studio reads MCP servers from,
+            # which the initContainer populates. Same reasoning: the path is
+            # hardcoded in Studio, so back it rather than move it.
+            - name: hermes-data
+              mountPath: {{ .Values.codingAgents.codexHome }}
+              subPath: {{ .Values.codingAgents.codexHomeSubPath }}
             {{- end }}
           resources:
             {{- toYaml .Values.studio.resources | nindent 12 }}

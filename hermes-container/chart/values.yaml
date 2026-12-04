@@ -266,33 +266,42 @@ resources:
 ## Two things the image gets wrong for a Kubernetes pod, both fixed here:
 ##  1. Containerfile.studio sets NPM_CONFIG_PREFIX=/app/.hermes/studio/coding-agent/npm
 ##     -- /app/.hermes is the EPHEMERAL overlay (only /app/data is the PVC), so a
-##     Codex install made from the UI disappears on every pod restart. Pointed at
-##     the PVC instead.
-##  2. CODEX_HOME is unset, so Codex defaults to ~/.codex (also ephemeral) and has
-##     nowhere durable to keep its MCP config.
+##     Codex install made from the UI disappears on every pod restart.
+##  2. ~/.codex is ephemeral too, so Codex's own config -- the file that carries
+##     its MCP servers -- does not survive a restart either.
 ##
-## Studio generates a PER-RUN config.toml under
-## studio/providers/users/<id>/coding-agent/.../runs/<run>/config.toml, seeding it
-## from $CODEX_HOME/config.toml and then merging its own ekko-studio-* servers.
-## It only removes mcp_servers entries carrying HERMES_WEB_UI_MANAGED_MCP="1",
-## so entries we write here survive. That is how Codex gets the same MCP servers
-## as Hermes: the initContainer converts the mcp_servers block of the Hermes
-## config into TOML at $CODEX_HOME/config.toml -- one source of truth
-## (mcpServers above), two consumers.
+## Both are fixed by mounting PVC subPaths OVER the paths the image already uses,
+## rather than by relocating anything with env vars. That matters:
 ##
-## The install itself is kept where the IMAGE puts it (installDir) and backed by
-## a subPath of the PVC instead of being relocated: Studio writes a
-## codex-wrapper.sh that hardcodes the absolute install path, so pointing
-## NPM_CONFIG_PREFIX somewhere else leaves a wrapper that execs a path which no
-## longer exists ("Cannot find module .../@openai/codex/bin/codex.js"). Mounting
-## the PVC over the image's path keeps every generated wrapper valid AND makes
-## the ~400MB install survive restarts.
+##  * installDir: Studio writes a codex-wrapper.sh that hardcodes the ABSOLUTE
+##    install path, so repointing NPM_CONFIG_PREFIX leaves a wrapper execing a
+##    path that no longer exists ("Cannot find module .../@openai/codex/bin/codex.js").
+##
+##  * codexHome: Studio does NOT read $CODEX_HOME when it builds a run. Its
+##    coding-agent config registry (dist/server/index.js, `ofr`) hardcodes
+##    `~/.codex/config.toml`, expanded against HERMES_CODING_AGENT_GLOBAL_HOME or
+##    the HOME dir -- NOT CODEX_HOME. That one file is what
+##    GET/POST /api/coding-agents/codex/mcp/servers reads and writes, i.e. what
+##    Agent Manager's MCP list for Codex shows, and what gets merged into the
+##    per-run config.toml. $CODEX_HOME is only used for AGENTS.md, usage
+##    accounting, and by the `codex` CLI when run by hand -- so a config written
+##    there shows up in `codex mcp list` but is invisible to Studio. Keep
+##    codexHome at ~/.codex (= $HOME/.codex, HOME=/app) and give it the PVC.
+##
+## Each run gets its own generated config.toml under
+## studio/providers/users/<id>/coding-agent/.../runs/<run>/, built from the two
+## files above plus Studio's own ekko-studio-* servers. Studio drops only blocks
+## tagged HERMES_WEB_UI_MANAGED_MCP = "1", so chart-written servers survive.
+## The initContainer renders the mcpServers block above into that file, merging
+## rather than overwriting: servers named in mcpServers are ours to manage,
+## anything else in the file (added from the UI) is preserved.
 codingAgents:
   enabled: true
-  codexHome: /app/data/hermes/codex
+  ## The GLOBAL codex config dir Studio reads -- must stay $HOME/.codex.
+  codexHome: /app/.codex
+  codexHomeSubPath: hermes/codex
   ## Where Containerfile.studio's NPM_CONFIG_PREFIX points (minus /npm).
   installDir: /app/.hermes/studio/coding-agent
-  ## Path within the PVC that is mounted there.
   installSubPath: hermes/studio/coding-agent
 
 ## Ekko Studio's OWN settings file ($HERMES_HOME/studio/.ekko/config/config.json).

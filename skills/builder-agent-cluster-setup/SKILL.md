@@ -42,7 +42,17 @@ Sources of truth:
    into `$CODEX_HOME/config.toml` so Codex gets the same MCPs as Hermes. Which
    coding agents exist in a room is Studio runtime state, so add `codex` in the UI
    (provider `openai-api`, apiMode `codex_responses`, same model as the hermes agent).
-8. **Verify** (references/verification.md): journey node count, MCP tool counts
+8. **MLflow tracing** (optional, on by default): the agent exports one MLflow
+   trace per turn to the in-cluster RHOAI MLflow. Nothing to install — it is four shell hooks and a script in the chart — but two facts must match the cluster, so
+   read them off it rather than trusting `values.yaml`:
+   `oc get mlflow mlflow -n redhat-ods-applications -o jsonpath='{.status.address.url}'`
+   gives the REST base (ends `/mlflow`); the OTLP endpoint is `/v1/traces` at the
+   same host *without* that prefix. A workspace maps 1:1 to a namespace, so
+   `mlflowTracing.workspace` must be a namespace that exists (`builder-agent`).
+   The experiment (`builder_agent`) is created on first export. If the cluster has
+   no MLflow, set `mlflowTracing.enabled: false` — the chart is the only thing that
+   has to change.
+9. **Verify** (references/verification.md): journey node count, MCP tool counts
    (excalidraw 7 / github 26 / openshift 79), `chromium_executable()`, Mattermost svc
    ping, sync log, and the parity diff against the reference cluster.
 

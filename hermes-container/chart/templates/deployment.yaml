@@ -37,6 +37,9 @@ spec:
         {{- if .Values.agentSkills.enabled }}
         checksum/agent-skills: {{ include (print $.Template.BasePath "/agent-skills-sync.yaml") . | sha256sum }}
         {{- end }}
+        {{- if .Values.mlflowTracing.enabled }}
+        checksum/mlflow-trace: {{ include (print $.Template.BasePath "/mlflow-trace.yaml") . | sha256sum }}
+        {{- end }}
         # studio-deployment.yaml carries the Studio AUTH_TOKEN Secret, injected
         # into the sidecar via secretKeyRef -- also only read at pod start.
         {{- if and .Values.studio .Values.studio.enabled }}
@@ -287,10 +290,16 @@ spec:
               value: {{ $val | quote }}
             {{- end }}
             {{- include "builderAgent.agentSkillsEnv" . | nindent 12 }}
+            {{- include "builderAgent.mlflowTraceEnv" . | nindent 12 }}
           volumeMounts:
             {{- if .Values.agentSkills.enabled }}
             - name: agent-skills-sync
               mountPath: /etc/agent-skills-sync
+              readOnly: true
+            {{- end }}
+            {{- if .Values.mlflowTracing.enabled }}
+            - name: mlflow-trace
+              mountPath: /etc/mlflow-trace
               readOnly: true
             {{- end }}
             {{- if .Values.openshiftMcp.enabled }}
@@ -367,10 +376,16 @@ spec:
               value: {{ .Values.codingAgents.codexHome | quote }}
             {{- end }}
             {{- include "builderAgent.agentSkillsEnv" . | nindent 12 }}
+            {{- include "builderAgent.mlflowTraceEnv" . | nindent 12 }}
           volumeMounts:
             {{- if .Values.agentSkills.enabled }}
             - name: agent-skills-sync
               mountPath: /etc/agent-skills-sync
+              readOnly: true
+            {{- end }}
+            {{- if .Values.mlflowTracing.enabled }}
+            - name: mlflow-trace
+              mountPath: /etc/mlflow-trace
               readOnly: true
             {{- end }}
             {{- if .Values.openshiftMcp.enabled }}
@@ -455,6 +470,14 @@ spec:
         - name: agent-skills-sync
           configMap:
             name: {{ .Values.agent.name }}-agent-skills-sync
+            defaultMode: 0755
+        {{- end }}
+        {{- if .Values.mlflowTracing.enabled }}
+        # 0755: Hermes execs the hook command directly (shell=False), so the
+        # exec bit is what makes it a hook rather than a warning.
+        - name: mlflow-trace
+          configMap:
+            name: {{ .Values.agent.name }}-mlflow-trace
             defaultMode: 0755
         {{- end }}
         {{- if .Values.openshiftMcp.enabled }}

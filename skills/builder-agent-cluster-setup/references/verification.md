@@ -46,3 +46,35 @@ oc exec ... -c ekko-studio -- sh -c 'grep "^\[mcp_servers" "$(find /app/data/her
 # expect github/openshift/excalidraw AND the five ekko-studio-* servers
 ```
 They also appear in the UI under Agent Manager -> Codex -> MCP.
+
+## MLflow tracing
+
+```bash
+oc exec -n builder-agent deploy/builder-agent -c hermes-agent -- \
+  /opt/hermes/venv/bin/hermes hooks list | grep -c /etc/mlflow-trace/trace.py   # 4
+oc exec -n builder-agent deploy/builder-agent -c hermes-agent -- \
+  /opt/hermes/venv/bin/hermes -z "Reply with exactly: pong"                     # one real turn
+```
+Then list the traces (the token, the service CA and the workspace header are all
+required — RHOAI MLflow answers 400 "Workspace context is required" without the
+last one):
+```bash
+oc exec -n builder-agent deploy/builder-agent -c hermes-agent -- /opt/hermes/venv/bin/python -c '
+import json, ssl, urllib.request
+tok = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read().strip()
+ctx = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt")
+base = "https://mlflow.redhat-ods-applications.svc:8443/mlflow"
+h = {"Authorization": "Bearer " + tok, "Content-Type": "application/json", "x-mlflow-workspace": "builder-agent"}
+body = {"locations": [{"type": "MLFLOW_EXPERIMENT", "mlflow_experiment": {"experiment_id": "1"}}], "max_results": 3}
+r = urllib.request.Request(base + "/api/3.0/mlflow/traces/search", data=json.dumps(body).encode(), headers=h)
+for t in json.load(urllib.request.urlopen(r, context=ctx))["traces"]:
+    i = t.get("trace_info", t)
+    print(i["request_time"], i["trace_id"], i.get("request_preview"), "->", i.get("response_preview"))'
+```
+The newest row must be the `pong` turn. Its spans (root `turn`, one `LLM` child
+per provider call, one `TOOL` child per tool call) come back from
+`/ajax-api/2.0/mlflow/get-trace-artifact?request_id=<trace_id>` — the `/data` and
+`/spans` routes do not exist on this server.
+
+In the UI: `https://rh-ai.<apps-domain>/mlflow` -> workspace `builder-agent` ->
+experiment `builder_agent` -> Traces.

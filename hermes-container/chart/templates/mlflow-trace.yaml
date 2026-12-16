@@ -1,0 +1,23 @@
+{{- if .Values.mlflowTracing.enabled }}
+---
+# Turn-level traces to the in-cluster MLflow.
+#
+# Hermes has no MLflow integration and the `hermes_otel` catalog plugin cannot
+# be used here: it pip-installs the OpenTelemetry SDK into the Hermes venv on
+# first use, and /opt/hermes/venv is baked into the image and read-only at
+# runtime. MLflow's OTLP endpoint takes plain OTLP/JSON, so this exports the
+# same spans from a shell hook with nothing but the standard library.
+#
+# Declared in config.yaml as hooks on post_tool_call, post_api_request and
+# post_llm_call (see secret-config.yaml); mounted 0755 at /etc/mlflow-trace/.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.agent.name }}-mlflow-trace
+  namespace: {{ .Values.agent.namespace }}
+  labels:
+    app: {{ .Values.agent.name }}
+data:
+  trace.py: |
+{{ .Files.Get "files/mlflow-trace.py" | indent 4 }}
+{{- end }}

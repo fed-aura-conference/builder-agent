@@ -22,6 +22,19 @@ of traps (SCC/anyuid, HERMES_HOME ownership, Chromium flags, approval modes).
 Kept in SKILL.md form so Hermes can load it directly if this repo is ever
 mounted or added as a skills tap.
 
+## Agent traces
+
+Every turn is exported to the in-cluster RHOAI MLflow as one trace — the user
+message and the reply on a root span, with a child span per LLM request (model,
+token usage, duration) and per tool call (arguments, result, status). Experiment
+`builder_agent`, workspace `builder-agent`:
+`https://rh-ai.<apps-domain>/mlflow`.
+
+It is `hermes-container/chart/files/mlflow-trace.py` wired in as four Hermes
+shell hooks, configured under `mlflowTracing` in `chart/values.yaml` and off
+with `mlflowTracing.enabled: false`. Auth is the pod's own ServiceAccount token,
+read fresh on every call; no credential is involved.
+
 ## Usage
 1. Confirm scope (audience + top 3–5 v1 use cases)
 2. Scaffold in shared workspace

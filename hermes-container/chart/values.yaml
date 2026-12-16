@@ -215,6 +215,46 @@ openshiftMcp:
     - observability/traces
     - tekton
 
+## Agent traces to the in-cluster MLflow (RHOAI MLflow operator).
+##
+## One MLflow trace per TURN: a root `turn` span carrying the user message and
+## the assistant response, with a child span per LLM request (model, provider,
+## token usage, duration) and per tool call (arguments, result, duration,
+## status). Exported by chart/files/mlflow-trace.py, wired in as Hermes shell
+## hooks -- see templates/mlflow-trace.yaml for why not the hermes_otel plugin.
+##
+## Auth and TLS are the pod's own: the script reads the projected
+## ServiceAccount token on every call (it rotates hourly, so nothing may cache
+## it) and verifies the serving certificate against the injected service CA.
+## No credential appears in this chart.
+##
+## TWO THINGS ARE SPECIFIC TO RHOAI'S MLflow, and both are required:
+##   * every API call must name a workspace, and a workspace maps 1:1 to a
+##     NAMESPACE that must already exist (`workspace` below);
+##   * the OTLP endpoint is /v1/traces at the service ROOT, while the REST API
+##     lives under the /mlflow prefix -- hence two separate URLs.
+## Read them off the cluster rather than guessing:
+##   oc get mlflow mlflow -n redhat-ods-applications -o jsonpath='{.status.address.url}'
+##
+## The experiment is resolved BY NAME on first export and created when absent,
+## so a rebuilt cluster needs no bootstrap step (ids are per-server and cannot
+## be pinned).
+mlflowTracing:
+  enabled: true
+  trackingUri: "https://mlflow.redhat-ods-applications.svc:8443/mlflow"
+  otlpEndpoint: "https://mlflow.redhat-ods-applications.svc:8443/v1/traces"
+  workspace: builder-agent
+  experiment: builder_agent
+  serviceName: builder-agent
+  environment: cluster
+  ## Prompts, tool arguments and tool output are sent in full up to this many
+  ## characters each. 0 sends no content at all (identifiers and timings only).
+  maxChars: 4000
+  ## Seconds. Only post_llm_call talks to the network; the other two events
+  ## append to a per-turn buffer under /tmp, so they finish in milliseconds.
+  httpTimeout: 10
+  hookTimeout: 20
+
 configSecret:
   name: hermes-config
   create: true

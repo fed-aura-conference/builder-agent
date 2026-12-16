@@ -20,3 +20,30 @@ Env block shared by every container that runs the agent-skills push script
       key: AGENT_SKILLS_GIT_TOKEN
 {{- end }}
 {{- end }}
+
+{{/*
+Env block for the MLflow trace exporter, shared by every container that runs
+hermes sessions (agent + Studio sidecar), since hooks fire wherever the session
+runs. No credential here: the exporter reads the pod's own projected
+ServiceAccount token from disk on every call, because the kubelet rotates it.
+*/}}
+{{- define "builderAgent.mlflowTraceEnv" -}}
+{{- if .Values.mlflowTracing.enabled }}
+- name: MLFLOW_TRACE_TRACKING_URI
+  value: {{ .Values.mlflowTracing.trackingUri | quote }}
+- name: MLFLOW_TRACE_ENDPOINT
+  value: {{ .Values.mlflowTracing.otlpEndpoint | quote }}
+- name: MLFLOW_TRACE_WORKSPACE
+  value: {{ .Values.mlflowTracing.workspace | quote }}
+- name: MLFLOW_TRACE_EXPERIMENT
+  value: {{ .Values.mlflowTracing.experiment | quote }}
+- name: MLFLOW_TRACE_SERVICE_NAME
+  value: {{ .Values.mlflowTracing.serviceName | quote }}
+- name: MLFLOW_TRACE_ENVIRONMENT
+  value: {{ .Values.mlflowTracing.environment | quote }}
+- name: MLFLOW_TRACE_MAX_CHARS
+  value: {{ .Values.mlflowTracing.maxChars | quote }}
+- name: MLFLOW_TRACE_HTTP_TIMEOUT
+  value: {{ .Values.mlflowTracing.httpTimeout | quote }}
+{{- end }}
+{{- end }}
